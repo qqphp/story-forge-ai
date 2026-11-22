@@ -4,7 +4,7 @@ Keeping validation models outside the application entry point makes HTTP
 interfaces explicit and avoids coupling business code to FastAPI setup.
 """
 
-from typing import Literal
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 from pydantic import BaseModel, Field, field_validator
@@ -93,6 +93,16 @@ class PromptTemplateUpdate(BaseModel):
     @classmethod
     def validate_image_sizes(cls, values: list[str]) -> list[str]:
         return PromptTemplateCreate.validate_image_sizes(values)
+
+
+class FirecrawlTestRequest(BaseModel):
+    query: str = Field(min_length=1, max_length=500)
+    api_key: str = ""
+
+    @field_validator("query", mode="before")
+    @classmethod
+    def trim_query(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
 
 
 class ModelListRequest(BaseModel):

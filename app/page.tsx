@@ -6,6 +6,9 @@ import type { AppSettings, Asset, BackgroundMusic, PromptTemplate, VoiceItem, Wo
 import { Pagination } from "@/app/shared/ui/Pagination";
 import { Status, TaskCard, TaskList } from "@/app/features/workflows/WorkflowList";
 import { RequestLogsPage } from "@/app/features/request-logs/RequestLogsPage";
+import { SingletonPromptEditor } from "@/app/features/prompts/SingletonPromptEditor";
+import { WorkflowDetails } from "@/app/features/workflows/WorkflowDetails";
+import { NarrationPlayer } from "@/app/features/workflows/NarrationPlayer";
 import { coverSizeGroups } from "@/app/features/prompts/cover-size-groups";
 import { FormatSelect, ModelSelect, SpeechRateControl, VoiceControl } from "@/app/features/settings/SelectionControls";
 import { defaultSettings, speechFormats } from "@/app/features/settings/defaults";
@@ -13,7 +16,8 @@ import { VoiceCenter } from "@/app/features/voices/VoiceCenter";
 import { normalizeVoiceItem } from "@/app/features/voices/voice-catalog";
 import { useMusicSelection } from "@/app/features/workflows/useMusicSelection";
 import { SubtitleSettings } from "@/app/features/settings/SubtitleSettings";
-const stages = ["理解书籍", "文案撰写", "生成配音", "生成字幕", "生成标签和话题", "创作封面", "合成视频"];
+import { FirecrawlSearchTest } from "@/app/features/settings/FirecrawlSearchTest";
+const stages = ["理解书籍", "文案撰写", "背景音乐", "生成配音", "生成字幕", "生成标签和话题", "创作封面", "合成视频"];
 const fallbackTemplates: PromptTemplate[] = [
   {id:"writing-xiaolin",kind:"writing",name:"小琳爱读书的365天",text:"从生活场景切入，分享读书后的理解与思考。"},
   {id:"cover-literary",kind:"cover",name:"文学质感",text:"克制的文学感，竖版构图，无文字"},
@@ -25,8 +29,8 @@ function defaultTemplateIds(items: PromptTemplate[]) {
 }
 
 const seedTasks: Workflow[] = [
-  { id: "sample-1", book_title: "悉达多", author: "赫尔曼·黑塞", edition: "", status: "completed", step: 7, progress: 100, created_at: 1787364000, description: "一个关于寻找、经历与自我抵达的故事。", tags: ["文学","成长"], topics: ["读书","好书推荐"], original_drafts: [], polished_drafts: [], covers: [], audio: [], videos: [] },
-  { id: "sample-2", book_title: "局外人", author: "阿尔贝·加缪", edition: "上海译文版", status: "running", step: 5, progress: 68, created_at: 1787369400, description: "", original_drafts: [], polished_drafts: [], covers: [], audio: [], videos: [] },
+  { id: "sample-1", book_title: "悉达多", author: "赫尔曼·黑塞", edition: "", status: "completed", step: 8, progress: 100, created_at: 1787364000, description: "一个关于寻找、经历与自我抵达的故事。", tags: ["文学","成长"], topics: ["读书","好书推荐"], original_drafts: [], polished_drafts: [], covers: [], audio: [], videos: [] },
+  { id: "sample-2", book_title: "局外人", author: "阿尔贝·加缪", edition: "上海译文版", status: "running", step: 6, progress: 68, created_at: 1787369400, description: "", original_drafts: [], polished_drafts: [], covers: [], audio: [], videos: [] },
 ];
 
 export default function Home() {
@@ -154,7 +158,7 @@ export default function Home() {
 
       {showCreate && <CreateDialog connected={connected} onClose={() => setShowCreate(false)} onSubmit={createWorkflow} />}
       {showBatch && <BatchCreateDialog connected={connected} onClose={()=>setShowBatch(false)} onSubmit={createBatch}/>}
-      {selected && <DetailPanel key={selected.id} task={selected} onClose={() => setSelected(null)} onRetry={async () => { await fetch(`${API}/api/workflows/${selected.id}/retry`, {method:"POST"}); setToast("已重新开始制作"); }} onDelete={async()=>{const res=await fetch(`${API}/api/workflows/${selected.id}`,{method:"DELETE"});if(!res.ok)throw new Error("删除失败");setSelected(null);setToast("作品及相关产物已删除");await loadTasks();}} onRegenerateVideo={async()=>{if(!connected)throw new Error("请先连接服务后再重新生成视频");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-video`,{method:"POST"});if(!res.ok){const data=await res.json().catch(()=>({}));const detail=data.detail;throw new Error(typeof detail==="string"?detail:"重新生成失败，请稍后重试")}setToast("已按当前视频设置开始重新生成");await loadTasks();}} onRegenerateAudio={async(voice)=>{if(!connected)throw new Error("请先连接服务后再重新生成配音");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-audio`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({voice})});if(!res.ok){const data=await res.json().catch(()=>({}));const detail=data.detail;throw new Error(typeof detail==="string"?detail:"重新生成配音失败，请稍后重试")}setToast("已开始重新生成配音和字幕");await loadTasks();}} onRegenerateCover={async(coverUrl)=>{if(!connected)throw new Error("请先连接服务后再重新生成封面");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-cover`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({cover_url:coverUrl})});if(!res.ok){const data=await res.json().catch(()=>({}));throw new Error(typeof data.detail==="string"?data.detail:"重新生成封面失败，请稍后重试")}setToast("已提交这张封面的生成任务");await loadTasks();}} />}
+      {selected && <DetailPanel key={selected.id} task={selected} onClose={() => setSelected(null)} onRetry={async () => { const res=await fetch(`${API}/api/workflows/${selected.id}/retry`, {method:"POST"}); if(!res.ok){setToast("重试未启动，请刷新作品状态后再试");return;} setToast("已重新开始制作"); await loadTasks(); }} onDelete={async()=>{const res=await fetch(`${API}/api/workflows/${selected.id}`,{method:"DELETE"});if(!res.ok)throw new Error("删除失败");setSelected(null);setToast("作品及相关产物已删除");await loadTasks();}} onRegenerateVideo={async()=>{if(!connected)throw new Error("请先连接服务后再重新生成视频");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-video`,{method:"POST"});if(!res.ok){const data=await res.json().catch(()=>({}));const detail=data.detail;throw new Error(typeof detail==="string"?detail:"重新生成失败，请稍后重试")}setToast("已按当前视频设置开始重新生成");await loadTasks();}} onRegenerateAudio={async(voice)=>{if(!connected)throw new Error("请先连接服务后再重新生成配音");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-audio`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({voice})});if(!res.ok){const data=await res.json().catch(()=>({}));const detail=data.detail;throw new Error(typeof detail==="string"?detail:"重新生成配音失败，请稍后重试")}setToast("已开始重新生成配音和字幕");await loadTasks();}} onRegenerateCover={async(coverUrl)=>{if(!connected)throw new Error("请先连接服务后再重新生成封面");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-cover`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({cover_url:coverUrl})});if(!res.ok){const data=await res.json().catch(()=>({}));throw new Error(typeof data.detail==="string"?data.detail:"重新生成封面失败，请稍后重试")}setToast("已提交这张封面的生成任务");await loadTasks();}} />}
       {toast && <div className="toast" role="status" onAnimationEnd={() => setToast("")}>{toast}</div>}
       </section>
     </main>
@@ -222,7 +226,8 @@ function WritingPipelinePanel({pipeline,connected}:{pipeline:WritingPipeline|nul
 }
 
 function PromptLibraryDialog({connected,onClose,onSaved}:{connected:boolean;onClose:()=>void;onSaved:()=>void}) {
-  const [kind,setKind]=useState<"writing"|"cover">("writing");
+  type PromptTab = "writing" | "cover" | "publishing";
+  const [kind,setKind]=useState<PromptTab>("writing");
   const [items,setItems]=useState<PromptTemplate[]>([]); const [name,setName]=useState(""); const [text,setText]=useState(""); const [imageSizes,setImageSizes]=useState<string[]>(["1:1","16:9","9:16"]);
   const [pipeline,setPipeline]=useState<WritingPipeline|null>(null);
   const [duration,setDuration]=useState("");
@@ -256,7 +261,7 @@ function PromptLibraryDialog({connected,onClose,onSaved}:{connected:boolean;onCl
   const edit=(item:PromptTemplate)=>{setEditingId(item.id);setName(item.name);setText(item.text);setDuration(item.duration_minutes?.toString()??"");setError("");setImageSizes([...new Set([...(item.image_sizes||[]),"1:1","16:9","9:16"])])};
   const remove=async(id:string)=>{await fetch(`${API}/api/prompts/${id}`,{method:"DELETE"});load();onSaved();};
   const visible=items.filter(x=>x.kind===kind);
-  const switchKind=(next:"writing"|"cover")=>{setKind(next);clearEditor()};
+  const switchKind=(next:PromptTab)=>{setKind(next);clearEditor()};
   const writingCount=items.filter(item=>item.kind==="writing").length;
   const coverCount=items.filter(item=>item.kind==="cover").length;
   return <div className="modal-backdrop" role="presentation" onMouseDown={event=>event.target===event.currentTarget&&onClose()}>
@@ -265,9 +270,11 @@ function PromptLibraryDialog({connected,onClose,onSaved}:{connected:boolean;onCl
       <nav className="settings-tabs prompt-tabs" aria-label="提示词分类">
         <button className={kind==="writing"?"active":""} onClick={()=>switchKind("writing")}><span aria-hidden="true">文</span><div><b>分享稿提示词 <em>{writingCount}</em></b><small>查看生成流程，调整节目模板</small></div></button>
         <button className={kind==="cover"?"active":""} onClick={()=>switchKind("cover")}><span aria-hidden="true">画</span><div><b>封面提示词 <em>{coverCount}</em></b><small>定义封面风格、构图与色彩</small></div></button>
+        <button className={kind==="publishing"?"active":""} onClick={()=>switchKind("publishing")}><span aria-hidden="true">书</span><div><b>书籍简介与视频标题</b><small>设置简介内容与标题风格</small></div></button>
       </nav>
+      {kind==="publishing"&&<SingletonPromptEditor connected={connected} onSaved={onSaved}/>}
       {kind==="writing"&&<WritingPipelinePanel pipeline={pipeline} connected={connected}/>}
-      <div className={`library-layout${kind==="writing"?" writing-library":""}`}>
+      {(kind==="writing"||kind==="cover")&&<div className={`library-layout${kind==="writing"?" writing-library":""}`}>
         <section className="template-list">
           <div className="list-caption"><span>{kind==="writing"?"节目模板":"已添加模板"}</span><small>{visible.length} 个</small></div>
           {visible.map((item,index)=><article className={editingId===item.id?"editing":""} key={item.id}>
@@ -289,7 +296,7 @@ function PromptLibraryDialog({connected,onClose,onSaved}:{connected:boolean;onCl
           {error&&<p className="settings-error" role="alert">{error}</p>}
           <div className="composer-actions">{editingId&&<button type="button" className="secondary" onClick={clearEditor}>取消编辑</button>}<button className="primary action-button" disabled={!connected||!name.trim()||!text.trim()||(kind==="cover"&&!hasRequiredCoverSizes)||saving}><span aria-hidden="true">{editingId?"✓":"＋"}</span>{saving?"保存中…":editingId?"保存修改":"添加模板"}</button></div>
         </form>
-      </div>
+      </div>}
     </div>
   </div>;
 }
@@ -331,15 +338,24 @@ function DetailPanel({task,onClose,onRetry,onDelete,onRegenerateVideo,onRegenera
   const regenerateAudio=async()=>{setAudioBusy(true);setAudioMessage("");try{await onRegenerateAudio(voice)}catch(error){setAudioMessage(error instanceof Error?error.message:"重新生成配音失败，请稍后重试")}finally{setAudioBusy(false)}};
   const regenerateCover=async(url:string)=>{setCoverBusy(url);setCoverMessage(null);try{await onRegenerateCover(url)}catch(error){setCoverMessage({cover_url:url,message:error instanceof Error?error.message:"重新生成封面失败，请稍后重试"})}finally{setCoverBusy(null)}};
   const remove=async()=>{setDeleting(true);setDeleteError("");try{await onDelete()}catch{setDeleteError("删除失败，请稍后重试");setDeleting(false)}};
-  const tabs=[['overview','概览'],['drafts','分享稿'],['audio','配音'],['subtitles','字幕'],['covers','封面'],['videos','视频']];
-  const pipelineStep=Math.max(0,task.step-1);
+  const tabs=[['overview','概览'],['drafts','分享稿'],['music','背景音乐'],['audio','配音'],['subtitles','字幕'],['covers','封面'],['videos','视频'],...(task.status==="completed"?[["details","详情"]]:[])];
+  const pipelineStep=task.status==="completed"?stages.length:Math.max(0,task.step-1);
   const pipelineFailed=task.status==="failed";
+  const musicFile=task.background_music_file;
+  const musicUrl=musicFile&&task.output_dir
+    ? `${API}/media/${encodeURIComponent(task.output_dir)}/${encodeURIComponent(musicFile)}` : "";
+  const musicFailed=pipelineFailed&&task.step===3&&!!task.background_music;
+  const musicStatus=!task.background_music ? "没有背景音乐"
+    : musicFailed ? task.error||"背景音乐下载失败"
+    : task.step>3||task.status==="completed" ? "历史作品未保存音乐素材"
+    : task.status==="running"&&task.step===3 ? "正在下载背景音乐…" : "等待下载背景音乐";
   return <div className="drawer-backdrop" role="presentation" onMouseDown={e=>e.target===e.currentTarget&&onClose()}><aside className="drawer">
     <div className="drawer-head"><button className="close" onClick={onClose}>×</button><div><p className="eyebrow">作品详情</p><h2>{task.book_title}</h2><p>{task.author}{task.edition ? ` · ${task.edition}`:""}</p></div><div className="drawer-status-actions"><Status value={task.status}/><button className="delete-work" onClick={()=>setConfirmDelete(true)}><span className="delete-icon" aria-hidden="true"/>删除作品</button></div></div>
     <nav className="tabs">{tabs.map(([id,label])=><button key={id} className={tab===id?"active":""} onClick={()=>setTab(id)}>{label}</button>)}</nav>
     <div className="drawer-content">
-      {task.status!=="completed"&&<div className="pipeline"><div className="pipeline-head"><span>{pipelineFailed?"制作遇到问题":`正在${stages[pipelineStep]||"准备"}`}</span><b>{task.progress}%</b></div><div className="progress"><i style={{width:`${task.progress}%`}}/></div><div className="steps">{stages.map((s,i)=><span className={i<pipelineStep?"done":i===pipelineStep?(pipelineFailed?"failed":"now"):""} key={s}>{i<pipelineStep?"✓":i+1}<small>{s}</small></span>)}</div>{pipelineFailed&&<p className="error">{task.error||"制作失败，但没有记录到具体原因。"} <button onClick={onRetry}>重试</button></p>}</div>}
-      {tab==="overview"&&<section className="result-section"><h3>书籍简介</h3><div className="paper">{task.description||"简介将在书籍解析完成后出现。"}</div><h3>标签和话题</h3><div className="taxonomy-panel"><div><b>标签</b><p>{task.tags?.length?task.tags.map(tag=><span key={tag}>{tag}</span>):<small>标签尚未生成</small>}</p></div><div><b>话题</b><p>{task.topics?.length?task.topics.map(topic=><span key={topic}>#{topic}</span>):<small>话题尚未生成</small>}</p></div></div><h3>产出清单</h3><div className="asset-summary"><span><b>{task.polished_drafts?.length||0}</b> 篇分享稿</span><span><b>{task.audio?.length||0}</b> 份配音</span><span><b>{task.subtitles?.length||0}</b> 份字幕</span><span><b>{task.covers?.length||0}</b> 张封面</span><span><b>{task.videos?.length||0}</b> 条视频</span></div></section>}
+      {tab==="details"&&task.status==="completed"&&<WorkflowDetails task={task}/>}
+      {(task.status!=="completed"||tab==="overview")&&<div className="pipeline"><div className="pipeline-head"><span>{task.status==="completed"?"制作完成":pipelineFailed?"制作遇到问题":task.step===3?"正在准备背景音乐":`正在${stages[pipelineStep]||"准备"}`}</span><b>{task.progress}%</b></div><div className="progress"><i style={{width:`${task.progress}%`}}/></div><div className="steps">{stages.map((s,i)=><span className={i<pipelineStep?"done":i===pipelineStep?(pipelineFailed?"failed":"now"):""} key={s}>{i<pipelineStep?"✓":i+1}<small>{s}</small></span>)}</div>{pipelineFailed&&<p className="error">{musicFailed?"制作已暂停。":task.error||"制作失败，但没有记录到具体原因。"} <button onClick={onRetry}>重试</button></p>}</div>}
+      {tab==="overview"&&<section className="result-section"><h3>书籍简介</h3><div className="paper">{task.description||"简介将在书籍解析完成后出现。"}</div><h3>标签和话题</h3><div className="taxonomy-panel"><div><b>标签</b><p>{task.tags?.length?task.tags.map(tag=><span key={tag}>{tag}</span>):<small>标签尚未生成</small>}</p></div><div><b>话题</b><p>{task.topics?.length?task.topics.map(topic=><span key={topic}>#{topic}</span>):<small>话题尚未生成</small>}</p></div></div><h3>产出清单</h3><div className="asset-summary"><span><b>{task.polished_drafts?.length||0}</b> 篇分享稿</span><span><b>{musicUrl?1:0}</b> 首背景音乐</span><span><b>{task.audio?.length||0}</b> 份配音</span><span><b>{task.subtitles?.length||0}</b> 份字幕</span><span><b>{task.covers?.length||0}</b> 张封面</span><span><b>{task.videos?.length||0}</b> 条视频</span></div></section>}
       {tab==="drafts"&&<section className="result-section">
         <div className="section-inline"><h3>播讲稿</h3>{(task.polished_drafts?.length||0)>1&&<select aria-label="选择播讲稿版本" value={compare} onChange={e=>setCompare(+e.target.value)}>{task.polished_drafts?.map((d,i)=><option key={d.id} value={i}>{d.prompt_name||`版本 ${i+1}`}</option>)}</select>}</div>
         <div className="compare broadcast-result"><article className="polished">
@@ -350,7 +366,13 @@ function DetailPanel({task,onClose,onRetry,onDelete,onRegenerateVideo,onRegenera
       {tab==="covers"&&<CoverGallery covers={task.covers||[]} bookTitle={task.book_title} coverPrompts={task.cover_prompts}
         onRegenerate={task.status==="completed"?regenerateCover:undefined} regenerating={coverRegenerating}
         blocked={videoRegenerating||audioRegenerating} error={coverMessage||task.cover_error}/>}
-      {tab==="audio"&&<section className="audio-panel" aria-busy={audioRegenerating}>{task.status==="completed"&&<div className="audio-regenerate"><div><b>重新生成配音</b><p>按所选音色重新合成全部配音，并同时重新生成字幕。语速和背景音乐保持不变。视频页的「重新生成视频」会使用这里最新的配音和字幕。</p><VoiceControl label="配音音色" voices={voiceChoices} value={voice} onChange={setVoice} disabled={audioRegenerating||videoRegenerating||!!coverRegenerating}/>{(audioMessage||task.audio_error)&&<p className="audio-regenerate-error" role="alert">{audioMessage||task.audio_error}</p>}</div><button type="button" className="primary" disabled={audioRegenerating||videoRegenerating||!!coverRegenerating||!voice.trim()} onClick={regenerateAudio}>{audioRegenerating?"正在重新生成配音和字幕…":"重新生成配音"}</button></div>}<div className="audio-list">{task.audio?.length?task.audio.map((a,i)=><article key={`${a.url}-${task.updated_at||0}`}><span>声</span><div><b>{a.voice}</b><small>分享稿 {i+1} · 语速 {a.speech_rate===0||a.speech_rate===undefined?"正常":`${a.speech_rate>0?"+":""}${a.speech_rate}%`}</small></div><audio controls preload="none" src={`${API}${a.url}?v=${task.updated_at||0}`}/></article>):<EmptyMedia text="配音尚未生成"/>}</div></section>}
+      {tab==="music"&&<section className="result-section">
+        {musicUrl?<><h3>{task.background_music?.name||"背景音乐"}</h3><div className="background-music-asset">
+          <p>已下载 <code>{musicFile}</code></p>
+          <audio controls preload="none" aria-label="背景音乐" src={`${musicUrl}?v=${task.updated_at||0}`}/>
+        </div></>:musicFailed?<p className="error" role="alert">{musicStatus}</p>:<EmptyMedia text={musicStatus}/>}
+      </section>}
+      {tab==="audio"&&<section className="audio-panel" aria-busy={audioRegenerating}>{task.status==="completed"&&<div className="audio-regenerate"><div><b>重新生成配音</b><p>按所选音色重新合成全部配音，并同时重新生成字幕。语速和背景音乐保持不变。视频页的「重新生成视频」会使用这里最新的配音和字幕。</p><VoiceControl label="配音音色" voices={voiceChoices} value={voice} onChange={setVoice} disabled={audioRegenerating||videoRegenerating||!!coverRegenerating}/>{(audioMessage||task.audio_error)&&<p className="audio-regenerate-error" role="alert">{audioMessage||task.audio_error}</p>}</div><button type="button" className="primary" disabled={audioRegenerating||videoRegenerating||!!coverRegenerating||!voice.trim()} onClick={regenerateAudio}>{audioRegenerating?"正在重新生成配音和字幕…":"重新生成配音"}</button></div>}<div className="audio-list">{task.audio?.length?task.audio.map((a,i)=><article className="narration-card" key={`${a.url}-${task.updated_at||0}`}><header className="narration-heading"><span aria-hidden="true">声</span><div><b>{a.voice}</b><small>分享稿 {i+1} · 语速 {a.speech_rate===0||a.speech_rate===undefined?"正常":`${a.speech_rate>0?"+":""}${a.speech_rate}%`}</small></div></header><NarrationPlayer audio={a} revision={task.updated_at||0}/></article>):<EmptyMedia text="配音尚未生成"/>}</div></section>}
       {tab==="subtitles"&&<section className="audio-list">{task.subtitles?.length?task.subtitles.map((item,i)=><article key={item.srt_url}><span>字</span><div><b>{item.voice}</b><small>分享稿 {i+1}</small><div className="subtitle-downloads"><a href={`${API}${item.srt_url}`} download>下载 SRT</a><a href={`${API}${item.txt_url}`} download>下载 TXT</a><a href={`${API}${item.json_url}`} download>下载 JSON</a></div></div></article>):<EmptyMedia text="字幕尚未生成"/>}</section>}
       {tab==="videos"&&<section className="video-panel" aria-busy={videoRegenerating}>{task.status==="completed"&&<div className="video-regenerate"><div><b>按视频设置重新生成</b><p>使用最新配音，清理字幕后同时生成横竖两版播放器视频。</p>{(videoMessage||task.video_error)&&<p className="video-regenerate-error" role="alert">{videoMessage||task.video_error}</p>}</div><button type="button" className="primary" disabled={videoRegenerating||audioRegenerating||!!coverRegenerating} onClick={regenerateVideo}>{videoRegenerating?"正在重新生成…":"重新生成视频"}</button></div>}<div className="video-grid">{task.videos?.length?task.videos.map(a=><figure key={`${a.url}-${task.updated_at||0}`}><video className={a.orientation||"portrait"} controls preload="metadata" src={`${API}${a.url}?v=${task.updated_at||0}`}/><figcaption><b>{a.voice} · 分享稿 {Math.max(0,(task.polished_drafts||[]).findIndex(d=>d.id===a.draft_id))+1} · {a.orientation==="landscape"?"横版 16:9":"竖版 9:16"}</b><a href={`${API}${a.url}`} download>下载视频</a><span>分辨率：{a.resolution||"未记录"}</span><span>视频时长：{formatVideoDuration(a.duration)}</span></figcaption></figure>):<EmptyMedia text="视频尚未生成"/>}</div></section>}
     </div>{confirmDelete&&<div className="confirm-backdrop" role="presentation" onMouseDown={e=>e.target===e.currentTarget&&!deleting&&setConfirmDelete(false)}><section className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title"><span className="danger-mark">删</span><h3 id="delete-title">确定删除《{task.book_title}》？</h3><p>该作品的简介、分享稿、封面、配音和视频都会被永久删除，此操作无法撤销。</p>{deleteError&&<small>{deleteError}</small>}<div><button className="secondary" disabled={deleting} onClick={()=>setConfirmDelete(false)}>取消</button><button className="danger-button" disabled={deleting} onClick={remove}>{deleting?"正在删除…":"确认永久删除"}</button></div></section></div>}
@@ -403,6 +425,7 @@ function SettingsDialog({connected,onClose,onSaved}:{connected:boolean;onClose:(
       <h3>Firecrawl 图书搜索</h3>
       <label className="firecrawl-toggle"><input type="checkbox" checked={form.firecrawl_enabled??true} onChange={e=>setForm(current=>({...current,firecrawl_enabled:e.target.checked}))} disabled={saving}/>自动搜索图书资料</label>
       <div className="form-grid model-api-fields"><label>Firecrawl API 密钥<input type="password" value={form.firecrawl_api_key??""} onChange={e=>setForm(current=>({...current,firecrawl_api_key:e.target.value}))} disabled={saving} placeholder="从 FIRECRAWL_API_KEY 读取或在此填写" autoComplete="off"/></label></div>
+      <FirecrawlSearchTest connected={connected&&!saving} apiKey={form.firecrawl_api_key??""}/>
       <p className="firecrawl-hint">每本书按书名、作者和版本查找公开资料，多个稿件模板共用搜索结果。密钥留空保存可停用搜索。</p>
     </section>:<section className="config-help model-config-help" aria-label="模型配置使用说明">
       <article><span>01</span><div><b>填写地址与密钥</b><p>分别填写文本、图片服务的 API 根地址和密钥，两侧可以使用不同服务。</p><p>地址示例：<code>https://api.example.com/v1</code>。保留服务商要求的 /v1 或自定义前缀。图片服务也可填写以 /images/generations 结尾的完整地址，获取模型时会自动访问同一服务的 /models。</p></div></article>

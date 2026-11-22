@@ -17,6 +17,9 @@ from backend.modules.contracts import BookCreate, WorkflowOptions
 from backend.modules.workflows.broadcast import DEFAULT_WRITING_ID
 
 
+BACKGROUND_MUSIC_STEP = 3
+
+
 def create_workflow(
     db: Callable[[], AbstractContextManager[Any]],
     create_media_dir: Callable[[], tuple[str, Any]],
@@ -26,6 +29,7 @@ def create_workflow(
     """Persist an immutable workflow-input snapshot and reserve its media folder."""
     wid, now = uuid.uuid4().hex[:12], int(time.time())
     with db() as conn:
+        singleton_prompts = {row["kind"]: row["text"] for row in conn.execute("SELECT kind,text FROM singleton_prompts")}
         writing_ids = options.writing_prompt_ids
         cover_ids = options.cover_prompt_ids
         writing_rows = conn.execute(
@@ -52,6 +56,11 @@ def create_workflow(
                "background_music_fade_in": options.background_music_fade_in,
                "background_music_fade_out": options.background_music_fade_out,
                "description": "", "tags": [], "topics": [], "original_drafts": [], "polished_drafts": [], "covers": [], "audio": [], "videos": []}
+    payload["singleton_prompts"] = singleton_prompts
+    payload["video_title"] = ""
+    payload["creation_params"] = {**book.model_dump(), **{key: payload[key] for key in (
+        "local_cover", "writing_prompts", "cover_prompts", "voices", "speech_rate", "background_music",
+        "background_music_volume", "background_music_fade_in", "background_music_fade_out")}}
     with db() as conn:
         conn.execute("INSERT INTO workflows VALUES(?,?,?,?,?,?,?,?,?,?)",
                      (wid, book.book_title, book.author, book.edition, "queued", 0, 0, now, now, json.dumps(payload, ensure_ascii=False)))
@@ -86,11 +95,19 @@ def queue_retry(
 ) -> None:
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT payload FROM workflows WHERE id=?", (wid,)).fetchone()
+        row = conn.execute("SELECT status,step,payload FROM workflows WHERE id=?", (wid,)).fetchone()
         if not row:
             raise HTTPException(404, "工作流不存在")
         payload = json.loads(row["payload"])
         _require_no_regeneration(payload)
+        if row["status"] in ("queued", "running"):
+            raise HTTPException(409, "作品正在制作，请等待当前任务完成")
+        music = payload.get("background_music")
+        if row["status"] == "failed" and row["step"] == BACKGROUND_MUSIC_STEP and music:
+            current = conn.execute("SELECT url FROM background_music WHERE id=?", (music.get("id"),)).fetchone()
+            if current and current["url"] != music.get("url"):
+                payload["background_music"] = {**music, "url": current["url"]}
+                payload.pop("background_music_file", None)
         payload.update(error="", video_regenerating=False, video_error="", audio_regenerating=False, audio_error="",
                        cover_regenerating=None, cover_error=None)
         conn.execute("UPDATE workflows SET status='queued',step=0,progress=0,updated_at=?,payload=? WHERE id=?",

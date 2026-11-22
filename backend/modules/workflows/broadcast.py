@@ -6,6 +6,8 @@ from collections.abc import Callable
 from typing import Any
 
 
+from backend.modules.prompts.singletons import DEFAULT_SINGLETONS
+
 PROGRAM_NAME = "小琳爱读书的365天"
 DEFAULT_WRITING_ID = "writing-xiaolin"
 PREVIOUS_WRITING_GUIDANCE = "从与本书有关的生活场景或问题切入。围绕一个主题深入分享，联系真实的日常选择，结尾给听众留一个可以慢慢想的问题。小说按轻剧透处理。"
@@ -31,7 +33,7 @@ STAGES = {
                  '你是图书研究员。用书名、作者、版本核对网页结果，优先采用出版社、作者、图书馆等可靠资料，排除同名异书、评论猜测和无关版本。'
                  '网页不足时可以使用高度确信的公开通识。将来源缺口留在 unknowns，不要写进简介、证据或解读。'
                  '能可靠识别这本书时 match_status 为 identified；同名书不能区分则为 ambiguous，无法识别则为 unknown。'
-                 '只输出 JSON 对象 {"match_status":"identified","author":"确认的作者或空字符串","description":"160字以内的简介",'
+                 '只输出 JSON 对象 {"match_status":"identified","author":"确认的作者或空字符串","description":"按偏好生成的书籍简介","video_title":"按偏好生成的视频标题",'
                  '"evidence":[{"point":"可用的书中内容或带来源的极短引文","source_ids":["1"]}],"interpretations":["有依据的读者解读"],"unknowns":[]}。'
                  'source_ids 只能引用已提供的网页 ID，依据可靠通识时留空。'),
     "plan": ("节目策划", "选定一个主题，安排素材、情绪走向和篇幅。",
@@ -67,12 +69,14 @@ class WorkflowDeleted(Exception):
 
 class BroadcastWriter:
     def __init__(self, llm: Callable[..., Any], settings: dict[str, Any], book: dict[str, str],
-                 is_deleted: Callable[[], bool], sources: list[dict[str, str]] | None = None):
+                 is_deleted: Callable[[], bool], sources: list[dict[str, str]] | None = None,
+                 singleton_prompts: dict[str, str] | None = None):
         self.llm = llm
         self.settings = settings
         self.book = book
         self.is_deleted = is_deleted
         self.sources = sources or []
+        self.singleton_prompts = DEFAULT_SINGLETONS | (singleton_prompts or {})
 
     async def _stage(self, key: str, data: dict[str, Any]) -> str:
         if self.is_deleted():
@@ -105,14 +109,20 @@ class BroadcastWriter:
         return parsed
 
     async def research(self, feedback: dict[str, Any] | None = None) -> dict[str, Any]:
-        data: dict[str, Any] = {"book": self.book}
+        data: dict[str, Any] = {"book": self.book, "generation_preferences": self.singleton_prompts}
         if self.sources:
             data["web_sources"] = self.sources
         if feedback:
             data["review_feedback"] = feedback
         result = await self._object("research", data, {"match_status": str, "author": str, "description": str,
                                                        "evidence": list, "interpretations": list, "unknowns": list})
-        if not result or result["match_status"] == "identified":
+        if not result:
+            return result
+        if result["match_status"] == "identified":
+            for key in ("description", "video_title"):
+                if not isinstance(result.get(key), str) or not result[key].strip():
+                    raise ValueError("书籍研究未返回有效的简介或视频标题")
+                result[key] = result[key].strip()
             return result
         if result["match_status"] == "ambiguous":
             raise ValueError("找到多本同名书，暂时无法确认作品。请核对书名，或在创建时填写作者或版本。")

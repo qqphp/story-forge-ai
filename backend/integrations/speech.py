@@ -3,7 +3,9 @@
 import asyncio
 import html
 import io
+import json
 import math
+import mimetypes
 import os
 import re
 import subprocess
@@ -11,8 +13,12 @@ import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 import wave
+
+import httpx
+
+from backend.integrations.video import probe_audio_duration
 
 
 MAX_SEGMENT_CHARS = 1200
@@ -68,26 +74,10 @@ def build_ssml(
     voice: str,
     rate: int,
     voice_locale: Callable[[str], str],
-    background_music: dict[str, Any] | None = None,
-    background_volume: float = .2,
-    background_fade_in: float = 2,
-    background_fade_out: float = 2,
 ) -> str:
     safe_rate = _safe_rate(rate)
-    namespace = ' xmlns="http://www.w3.org/2001/10/synthesis"'
-    if background_music:
-        namespace += ' xmlns:mstts="https://www.w3.org/2001/mstts"'
-    background = ""
-    if background_music:
-        volume = max(0, min(1, float(background_volume)))
-        volume_text = f"{volume:.2f}".rstrip("0").rstrip(".")
-        fade_in = max(0, min(10000, round(float(background_fade_in) * 1000)))
-        fade_out = max(0, min(10000, round(float(background_fade_out) * 1000)))
-        source = html.escape(str(background_music["url"]), quote=True)
-        background = (f'<mstts:backgroundaudio src="{source}" volume="{volume_text}" '
-                      f'fadein="{fade_in}" fadeout="{fade_out}"/>')
     paragraphs = "".join(f"<p>{html.escape(line.strip())}</p>" for line in text.splitlines() if line.strip())
-    return (f'<speak version="1.0"{namespace} xml:lang="{html.escape(voice_locale(voice), quote=True)}">{background}'
+    return (f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="{html.escape(voice_locale(voice), quote=True)}">'
             f'<voice name="{html.escape(voice, quote=True)}">'
             f'<prosody rate="{safe_rate:+d}%">{paragraphs}</prosody></voice></speak>')
 
@@ -112,8 +102,15 @@ def audio_extension(output_format: str) -> str:
     return ".audio"
 
 
-def _finish_narration(voice_file: Path, output: Path, fmt: str, duration: float,
-                      music: Path | None, volume: float, fade_in: float, fade_out: float) -> Path:
+def mixable_voice_format(fmt: str) -> str:
+    if audio_extension(fmt) in (".mp3", ".ogg", ".opus", ".webm", ".wav"):
+        return fmt
+    return "riff-48khz-16bit-mono-pcm" if "-48khz-" in fmt else "riff-24khz-16bit-mono-pcm"
+
+
+def _finish_narration(voice_file: Path, output: Path, staging_dir: Path, fmt: str, *,
+                      music: Path | None = None, duration: float = 0,
+                      volume: float = .2, fade_in: float = 2, fade_out: float = 2) -> Path:
     extension = audio_extension(fmt)
     sample_rate = re.search(r"-(\d+)khz-", fmt)
     bitrate = re.search(r"-(\d+)(?:kbitrate|kbps)-", fmt)
@@ -129,7 +126,7 @@ def _finish_narration(voice_file: Path, output: Path, fmt: str, duration: float,
     if sample_rate and extension != ".wav":
         encoding += ["-ar", f"{sample_rate[1]}000"]
     target = output.with_suffix(extension)
-    staged = voice_file.with_name(f"finished{extension}")
+    staged = staging_dir / f"finished{extension}"
     if music is None and extension == ".wav":
         voice_file.replace(target)
         return target
@@ -142,7 +139,7 @@ def _finish_narration(voice_file: Path, output: Path, fmt: str, duration: float,
             filters += f",afade=t=in:d={fade_in}"
         if fade_out:
             filters += f",afade=t=out:st={duration - fade_out:.6f}:d={fade_out}"
-        command += ["-stream_loop", "-1", "-i", str(music), "-filter_complex",
+        command += ["-stream_loop", "-1", "-protocol_whitelist", "file", "-i", str(music), "-filter_complex",
                     f"[1:a]aformat=channel_layouts=mono,{filters}[bed];[0:a][bed]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.98:latency=1[mix]",
                     "-map", "[mix]"]
     result = subprocess.run([*command, "-ac", "1", *encoding, str(staged)], capture_output=True, timeout=300)
@@ -151,6 +148,16 @@ def _finish_narration(voice_file: Path, output: Path, fmt: str, duration: float,
         raise RuntimeError(f"配音合并失败。{detail}")
     staged.replace(target)
     return target
+
+
+def mix_background_music(narration: Path, output: Path, fmt: str, music: Path,
+                         volume: float, fade_in: float, fade_out: float) -> Path:
+    duration = probe_audio_duration(narration)
+    if duration is None or not math.isfinite(duration) or duration <= 0:
+        raise RuntimeError("无法读取原始配音时长")
+    with tempfile.TemporaryDirectory(prefix="mix-", dir=output.parent) as directory:
+        return _finish_narration(narration, output, Path(directory), fmt, music=music, duration=duration,
+                                 volume=volume, fade_in=fade_in, fade_out=fade_out)
 
 
 async def synthesize(
@@ -163,10 +170,6 @@ async def synthesize(
     make_fallback: Callable[[Path], None],
     log_request: Callable[[str, str, dict[str, Any]], None],
     client_factory: Callable[..., Any],
-    background_music: dict[str, Any] | None = None,
-    background_volume: float = .2,
-    background_fade_in: float = 2,
-    background_fade_out: float = 2,
 ) -> Path | None:
     key = settings.get("azure_speech_key")
     if not key:
@@ -188,12 +191,9 @@ async def synthesize(
         async with client_factory(timeout=120) as client:
             async def request(part: str, index: str) -> bytes:
                 request_format = fmt if direct else pcm_format
-                ssml = build_ssml(part, voice, rate, background_music if direct else None,
-                                  background_volume, background_fade_in, background_fade_out)
+                ssml = build_ssml(part, voice, rate)
                 log_request("配音生成", url, {"voice": voice, "rate": rate, "format": request_format,
-                                              "part": index, "parts": len(parts), "text": part, "ssml": ssml,
-                                              "background_music": background_music, "background_volume": background_volume,
-                                              "background_fade_in": background_fade_in, "background_fade_out": background_fade_out})
+                                              "part": index, "parts": len(parts), "text": part, "ssml": ssml})
                 response = await client.post(
                     url,
                     headers={"Ocp-Apim-Subscription-Key": key, "Content-Type": "application/ssml+xml",
@@ -214,7 +214,7 @@ async def synthesize(
             voice_file = root / "narration.wav"
             with wave.open(str(voice_file), "wb") as joined:
                 joined.setparams((1, 2, pcm_rate, 0, "NONE", "not compressed"))
-                async def append(part: str, index: str) -> int:
+                async def append(part: str, index: str) -> None:
                     data = await request(part, index)
                     with wave.open(io.BytesIO(data), "rb") as segment:
                         frames = segment.getnframes()
@@ -225,33 +225,71 @@ async def synthesize(
                             if len(samples) != frames * 2:
                                 raise ValueError(f"第 {index} 段音频不完整")
                             joined.writeframesraw(samples)
-                            return frames
+                            return
                     part = part.strip()
                     subparts = [piece for piece in split_narration(part, max(1, (len(part) + 1) // 2)) if piece.strip()]
                     if len(subparts) < 2:
                         raise ValueError(f"第 {index} 段可能被微软截断，无法继续细分")
-                    count = 0
                     for i, piece in enumerate(subparts, 1):
-                        count += await append(piece, f"{index}.{i}")
-                    return count
+                        await append(piece, f"{index}.{i}")
 
-                frames = 0
                 for i, part in enumerate(parts, 1):
-                    frames += await append(part, str(i))
-        music = await download_background_music(background_music, root, client_factory) if background_music else None
-        return await asyncio.to_thread(_finish_narration, voice_file, output, fmt, frames / pcm_rate, music,
-                                       background_volume, background_fade_in, background_fade_out)
+                    await append(part, str(i))
+        return await asyncio.to_thread(_finish_narration, voice_file, output, root, fmt)
+
+
+def _validate_music(path: Path) -> None:
+    result = subprocess.run(
+        [os.getenv("FFPROBE_PATH", "ffprobe"), "-v", "error", "-protocol_whitelist", "file",
+         "-select_streams", "a:0", "-show_entries", "stream=codec_name:format=duration", "-of", "json", str(path)],
+        capture_output=True, timeout=30,
+    )
+    if result.returncode == 0:
+        try:
+            metadata = json.loads(result.stdout)
+            duration = float(metadata["format"]["duration"])
+            if metadata["streams"] and metadata["streams"][0].get("codec_name", "unknown") != "unknown" and math.isfinite(duration) and duration > 0:
+                return
+        except (KeyError, ValueError, TypeError):
+            pass
+    raise RuntimeError("背景音乐链接未返回有效音频")
 
 
 async def download_background_music(
-    music: dict[str, Any], output_dir: Path, client_factory: Callable[..., Any],
+    url: str, output_dir: Path, workflow_id: str, log_request: Callable[..., None],
+    client_factory: Callable[..., Any],
 ) -> Path:
-    suffix = Path(urlparse(music["url"]).path).suffix.lower()
-    if suffix not in (".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac", ".webm"):
-        suffix = ".audio"
-    target = output_dir / f"background{suffix}"
-    async with client_factory(timeout=120, follow_redirects=True) as client:
-        response = await client.get(music["url"])
-        response.raise_for_status()
-    target.write_bytes(response.content)
-    return target
+    source = urlsplit(url)
+    log_url = source._replace(netloc=source.netloc.rsplit("@", 1)[-1], query="", fragment="").geturl()
+    extensions = {".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".webm"}
+    status = {"workflow_id": workflow_id, "http_status": None, "status": "failed"}
+    try:
+        with tempfile.TemporaryDirectory(prefix="music-", dir=output_dir) as directory:
+            staged = Path(directory) / "download"
+            async with client_factory(timeout=120, follow_redirects=True) as client:
+                async with client.stream("GET", url) as response:
+                    status["http_status"] = response.status_code
+                    response.raise_for_status()
+                    suffix = Path(response.url.path).suffix.lower()
+                    if suffix not in extensions:
+                        content_type = response.headers.get("content-type", "").split(";", 1)[0].strip()
+                        suffix = mimetypes.guess_extension(content_type)
+                    target = output_dir / f"background-music{suffix if suffix in extensions else '.audio'}"
+                    with staged.open("wb") as output:
+                        async for chunk in response.aiter_bytes():
+                            output.write(chunk)
+            await asyncio.to_thread(_validate_music, staged)
+            staged.replace(target)
+        status.update(status="ok", filename=target.name)
+        return target
+    except httpx.TimeoutException:
+        status["status"] = "timeout"
+        raise RuntimeError("背景音乐下载超时，请检查链接或网络后重试") from None
+    except httpx.HTTPStatusError as exc:
+        raise RuntimeError(f"背景音乐下载失败，服务返回 HTTP {exc.response.status_code}") from None
+    except httpx.RequestError:
+        raise RuntimeError("背景音乐下载失败，请检查链接或网络后重试") from None
+    except (OSError, subprocess.TimeoutExpired):
+        raise RuntimeError("背景音乐保存或音频检测失败，请检查本地文件与 FFprobe 后重试") from None
+    finally:
+        log_request("背景音乐下载", log_url, status)

@@ -13,10 +13,56 @@ from typing import Any
 
 from backend.modules.contracts import DEFAULT_IMAGE_SIZES
 from backend.integrations.local_covers import generate_local_covers
+from backend.integrations.speech import mix_background_music, mixable_voice_format
+from backend.modules.workflows.application import BACKGROUND_MUSIC_STEP
 from backend.modules.workflows.broadcast import BroadcastWriter, DEFAULT_WRITING_GUIDANCE, WorkflowDeleted
 from backend.modules.workflows.content import demo_copy, generated_taxonomy
 from backend.integrations.video import probe_audio_duration, probe_video_metadata, video_encode_timeout, write_concat_manifest
 from backend.integrations.stock_video import natural_scenery_query
+
+
+async def prepare_background_music(
+    wid: str, item: dict[str, Any], output_dir: Path, download_music: Callable[..., Any], save: Callable[..., None],
+) -> Path | None:
+    music = item.get("background_music")
+    if not music:
+        return None
+    filename = item.get("background_music_file")
+    if filename and Path(filename).name == filename and filename.startswith("background-music."):
+        cached = output_dir / filename
+        if cached.resolve().parent == output_dir.resolve() and cached.is_file() and cached.stat().st_size:
+            return cached
+        save(wid, payload_update={"background_music_file": None})
+    path = await download_music(music["url"], output_dir, wid)
+    save(wid, payload_update={"background_music_file": path.name})
+    return path
+
+
+async def make_narration(
+    draft: dict[str, Any], voice: str, speech_rate: int, settings: dict[str, Any], base: Path,
+    item: dict[str, Any], music: Path | None, speech: Callable[..., Any], audio_extension: Callable[[str], str],
+) -> dict[str, Any]:
+    fmt = settings.get("voice_format", "audio-24khz-48kbitrate-mono-mp3")
+    if music is not None:
+        fmt = mixable_voice_format(fmt)
+        settings = {**settings, "voice_format": fmt}
+    target = base.with_suffix(audio_extension(fmt))
+    real_audio = await speech(draft["text"], voice, speech_rate, settings, target)
+    original = real_audio or base.with_suffix(".wav")
+    if not original.is_file() or not original.stat().st_size:
+        raise RuntimeError("配音服务未生成有效的音频文件")
+    final = original
+    if music is not None:
+        final = await asyncio.to_thread(
+            mix_background_music, original, base.with_name(f"{base.name}-mixed"),
+            fmt if real_audio else "riff-24khz-16bit-mono-pcm", music,
+            item.get("background_music_volume", .2), item.get("background_music_fade_in", 2),
+            item.get("background_music_fade_out", 2),
+        )
+    prefix = f"/media/{item['output_dir']}/"
+    return {"draft_id": draft["id"], "voice": voice, "speech_rate": speech_rate,
+            "url": prefix + final.name, "original_url": prefix + original.name,
+            "provider": "azure" if real_audio else "demo"}
 
 
 async def execute_workflow(
@@ -33,6 +79,7 @@ async def execute_workflow(
     search_book: Callable[..., Any],
     speech: Callable[..., Any],
     audio_extension: Callable[[str], str],
+    download_music: Callable[..., Any],
     generate_cover: Callable[..., Any],
     video_command: Callable[..., list[str]],
     download_stock_videos: Callable[..., Any],
@@ -55,10 +102,10 @@ async def execute_workflow(
         book = {"book_title": title.strip(), **{key: item[key].strip() for key in ("author", "edition") if (item.get(key) or "").strip()}}
         if is_deleting(wid): return
         sources = await search_book(book, settings)
-        writer = BroadcastWriter(llm, settings, book, lambda: is_deleting(wid), sources)
+        writer = BroadcastWriter(llm, settings, book, lambda: is_deleting(wid), sources, item.get("singleton_prompts"))
         analysis = await writer.research()
         description = analysis.get("description") or f"《{title}》的阅读分享。"
-        save(wid, step=2, progress=24, payload_update={"description": description})
+        save(wid, step=2, progress=24, payload_update={"description": description, "video_title": analysis.get("video_title") or (title if title.startswith("《") and title.endswith("》") else f"《{title}》")})
 
         prompts = [p for p in item.get("writing_prompts", []) if p.get("enabled")] or [{"text": DEFAULT_WRITING_GUIDANCE}]
         originals, polished = [], []
@@ -74,25 +121,27 @@ async def execute_workflow(
             polished.append({**draft, "text": final, "review_score": score})
             save(wid, progress=24 + int(21 * len(polished) / len(prompts)))
 
-        save(wid, step=3, progress=48, payload_update={"original_drafts": originals, "polished_drafts": polished})
+        save(wid, step=BACKGROUND_MUSIC_STEP, progress=46, payload_update={"original_drafts": originals, "polished_drafts": polished})
+        if is_deleting(wid): return
+        music = await prepare_background_music(wid, item, output_dir, download_music, save)
+        if is_deleting(wid): return
+        save(wid, step=4, progress=48)
         voices = item.get("voices") or settings.get("voices") or ["zh-CN-XiaoxiaoNeural"]
-        speech_rate, background_music, audio_items = item.get("speech_rate", settings.get("speech_rate", 0)), item.get("background_music"), []
+        speech_rate, audio_items = item.get("speech_rate", settings.get("speech_rate", 0)), []
         for di, draft in enumerate(polished):
             for vi, voice in enumerate(voices):
                 if is_deleting(wid): return
                 base = output_dir / f"draft-{di+1}-voice-{vi+1}"
-                target = base.with_suffix(audio_extension(settings.get("voice_format", "audio-24khz-48kbitrate-mono-mp3")))
-                real_audio = await speech(draft["text"], voice, speech_rate, settings, target, background_music, item.get("background_music_volume", .2), item.get("background_music_fade_in", 2), item.get("background_music_fade_out", 2))
+                audio = await make_narration(draft, voice, speech_rate, settings, base, item, music, speech, audio_extension)
                 if is_deleting(wid): return
-                actual = real_audio or base.with_suffix(".wav")
-                audio_items.append({"draft_id": draft["id"], "voice": voice, "speech_rate": speech_rate, "url": f"/media/{item['output_dir']}/{actual.name}", "provider": "azure" if real_audio else "demo"})
-        save(wid, step=4, progress=58, payload_update={"audio": audio_items})
+                audio_items.append(audio)
+        save(wid, step=5, progress=58, payload_update={"audio": audio_items})
 
         draft_text = {draft["id"]: draft["text"] for draft in polished}
         subtitle_items = []
         for audio in audio_items:
             if is_deleting(wid): return
-            narration = output_dir / Path(audio["url"]).name
+            narration = output_dir / _media_name(audio["original_url"])
             await asyncio.to_thread(generate_subtitles, narration, draft_text.get(audio["draft_id"], ""), subtitle_language(audio["voice"]))
             if is_deleting(wid): return
             subtitle_items.append({
@@ -102,7 +151,7 @@ async def execute_workflow(
                 "json_url": f"/media/{item['output_dir']}/{narration.with_suffix('.json').name}",
             })
             save(wid, progress=58 + int(10 * len(subtitle_items) / len(audio_items)), payload_update={"subtitles": subtitle_items})
-        save(wid, step=5, progress=68, payload_update={"subtitles": subtitle_items})
+        save(wid, step=6, progress=68, payload_update={"subtitles": subtitle_items})
 
         share_text = "\n\n---\n\n".join(draft["text"] for draft in polished)
         taxonomy_raw = await llm([
@@ -111,7 +160,7 @@ async def execute_workflow(
         ], settings, "标签话题生成")
         if is_deleting(wid): return
         tags, topics = generated_taxonomy(taxonomy_raw, title)
-        save(wid, step=6, progress=76, payload_update={"tags": tags, "topics": topics})
+        save(wid, step=7, progress=76, payload_update={"tags": tags, "topics": topics})
 
         if item.get("local_cover", False):
             covers = await asyncio.to_thread(generate_local_covers, output_dir, title, author)
@@ -127,7 +176,7 @@ async def execute_workflow(
                     used_real_image, resolution = await generate_cover(path, title, author, description, prompt["text"], cover_index - 1, image_ratio, settings)
                     if is_deleting(wid): return
                     covers.append({"prompt_id": prompt.get("id"), "prompt_name": prompt.get("name", f"封面提示词 {cover_index}"), "prompt": prompt["text"], "image_ratio": image_ratio, "resolution": resolution, "url": f"/media/{item['output_dir']}/{path.name}", "provider": "openai_compatible" if used_real_image else "local"})
-        save(wid, step=7, progress=88, payload_update={"covers": covers})
+        save(wid, step=8, progress=88, payload_update={"covers": covers})
 
         videos = await compose_videos(
             wid, item, settings, output_dir, covers, audio_items, description=description,
@@ -137,7 +186,7 @@ async def execute_workflow(
         )
         if videos is None:
             return
-        save(wid, status="completed", step=7, progress=100, payload_update={"videos": videos, "subtitles": subtitle_items, "covers": covers})
+        save(wid, status="completed", step=8, progress=100, payload_update={"videos": videos, "subtitles": subtitle_items, "covers": covers})
     except WorkflowDeleted:
         return
     except Exception as exc:
@@ -184,7 +233,7 @@ def discard_regeneration_files(output_dir: Path, stamp: int) -> None:
             sidecar.unlink(missing_ok=True)
 
 
-_NARRATION_SUFFIXES = {".mp3", ".wav", ".ogg", ".opus", ".webm", ".pcm"}
+_NARRATION_SUFFIXES = {".mp3", ".wav", ".ogg", ".opus", ".webm", ".pcm", ".amr", ".g722", ".audio"}
 _SUBTITLE_SUFFIXES = {".srt", ".txt", ".json"}
 
 
@@ -192,6 +241,8 @@ def discard_audio_regeneration_files(output_dir: Path, stamp: int) -> None:
     if not output_dir.is_dir():
         return
     for path in output_dir.glob(f"draft-*-voice-1-{stamp}.*"):
+        path.unlink(missing_ok=True)
+    for path in output_dir.glob(f"draft-*-voice-1-{stamp}-mixed.*"):
         path.unlink(missing_ok=True)
 
 
@@ -203,12 +254,12 @@ def remove_replaced_narration(
     current_subtitles: list[dict[str, Any]],
 ) -> None:
     """Delete narration and subtitle files replaced by a successful audio regeneration."""
-    keep = {_media_name(str(item.get("url", ""))) for item in current_audio}
+    keep = {_media_name(str(item[key])) for item in current_audio for key in ("url", "original_url") if item.get(key)}
     for item in current_subtitles:
         for key in ("srt_url", "txt_url", "json_url"):
             keep.add(_media_name(str(item.get(key, ""))))
     keep.discard("")
-    urls = [str(item.get("url", "")) for item in previous_audio]
+    urls = [str(item[key]) for item in previous_audio for key in ("url", "original_url") if item.get(key)]
     for item in previous_subtitles:
         urls.extend(str(item.get(key, "")) for key in ("srt_url", "txt_url", "json_url"))
     resolved_root = output_dir.resolve()
@@ -236,7 +287,7 @@ def subtitle_file_for_audio(output_dir: Path, audio: dict[str, Any], subtitle_it
     chosen = exact or (candidates[-1] if candidates else None)
     if chosen:
         return output_dir / _media_name(str(chosen["srt_url"]))
-    return (output_dir / _media_name(str(audio.get("url", "")))).with_suffix(".srt")
+    return (output_dir / _media_name(str(audio.get("original_url") or audio.get("url", "")))).with_suffix(".srt")
 
 
 async def compose_videos(
@@ -463,6 +514,7 @@ async def regenerate_workflow_audio(
     regenerating: set[str],
     speech: Callable[..., Any],
     audio_extension: Callable[[str], str],
+    download_music: Callable[..., Any],
     generate_subtitles: Callable[[Path, str, str], dict[str, Path]],
     subtitle_language: Callable[[str], str],
 ) -> None:
@@ -486,35 +538,24 @@ async def regenerate_workflow_audio(
         output_dir = media_dir(item["output_dir"])
         output_dir.mkdir(parents=False, exist_ok=True)
         speech_rate = item.get("speech_rate", settings.get("speech_rate", 0))
-        background_music = item.get("background_music")
+        music = await prepare_background_music(wid, item, output_dir, download_music, save)
         audio_items: list[dict[str, Any]] = []
         subtitle_items: list[dict[str, Any]] = []
         for index, draft in enumerate(drafts):
             if is_deleting(wid):
                 return
             base = output_dir / f"draft-{index + 1}-voice-1-{stamp}"
-            target = base.with_suffix(audio_extension(settings.get("voice_format", "audio-24khz-48kbitrate-mono-mp3")))
-            real_audio = await speech(
-                draft["text"], voice, speech_rate, settings, target, background_music,
-                item.get("background_music_volume", .2), item.get("background_music_fade_in", 2),
-                item.get("background_music_fade_out", 2),
-            )
+            audio = await make_narration(draft, voice, speech_rate, settings, base, item, music, speech, audio_extension)
             if is_deleting(wid):
                 return
-            actual = real_audio or base.with_suffix(".wav")
-            if not actual.is_file() or actual.stat().st_size <= 0:
-                raise RuntimeError("配音生成失败，已保留原来的配音和字幕")
+            actual = output_dir / _media_name(audio["original_url"])
             await asyncio.to_thread(generate_subtitles, actual, draft.get("text", ""), subtitle_language(voice))
             if is_deleting(wid):
                 return
             subtitle_paths = {suffix: actual.with_suffix(suffix) for suffix in _SUBTITLE_SUFFIXES}
             if any(not path.is_file() for path in subtitle_paths.values()):
                 raise RuntimeError("字幕生成失败，已保留原来的配音和字幕")
-            audio_items.append({
-                "draft_id": draft["id"], "voice": voice, "speech_rate": speech_rate,
-                "url": f"/media/{item['output_dir']}/{actual.name}",
-                "provider": "azure" if real_audio else "demo",
-            })
+            audio_items.append(audio)
             subtitle_items.append({
                 "draft_id": draft["id"], "voice": voice,
                 "srt_url": f"/media/{item['output_dir']}/{subtitle_paths['.srt'].name}",

@@ -25,6 +25,8 @@ from backend.modules.media.storage import (
     create_workflow_media_dir as create_media_directory,
     workflow_media_dir as resolve_media_directory,
 )
+from backend.modules.prompts.singletons import SingletonPromptUpdate, list_singletons, update_singleton
+from backend.modules.media.storage import with_video_paths
 from backend.modules.prompts.service import create_template, delete_template, list_templates, update_template
 from backend.modules.media.music import create_music, delete_music, list_music, update_music, set_default_music
 from backend.integrations.subtitle_burn import subtitle_fonts
@@ -35,6 +37,7 @@ from backend.integrations.chat import complete_chat
 from backend.integrations.cover import generate_cover as generate_external_cover, make_local_cover
 from backend.integrations.firecrawl import search_book as search_book_sources
 from backend.integrations.speech import (
+    download_background_music,
     audio_extension as speech_audio_extension,
     build_ssml,
     make_demo_wav as make_demo_audio,
@@ -188,22 +191,17 @@ def make_demo_wav(path: Path, seconds: float = 3.0) -> None:
     make_demo_audio(path, seconds)
 
 
-def speech_ssml(text: str, voice: str, rate: int,
-                background_music: dict[str, Any] | None = None,
-                background_volume: float = .2,
-                background_fade_in: float = 2,
-                background_fade_out: float = 2) -> str:
-    return build_ssml(text, voice, rate, voice_locale, background_music, background_volume, background_fade_in, background_fade_out)
+def speech_ssml(text: str, voice: str, rate: int) -> str:
+    return build_ssml(text, voice, rate, voice_locale)
 
 
-async def speech(text: str, voice: str, rate: int, settings: dict[str, Any], output: Path,
-                 background_music: dict[str, Any] | None = None,
-                 background_volume: float = .2,
-                 background_fade_in: float = 2,
-                 background_fade_out: float = 2) -> Path | None:
+async def speech(text: str, voice: str, rate: int, settings: dict[str, Any], output: Path) -> Path | None:
     return await synthesize(text, voice, rate, settings, output, speech_ssml, make_demo_wav,
-                            log_request, httpx.AsyncClient, background_music, background_volume,
-                            background_fade_in, background_fade_out)
+                            log_request, httpx.AsyncClient)
+
+
+async def fetch_workflow_music(url: str, output_dir: Path, wid: str) -> Path:
+    return await download_background_music(url, output_dir, wid, log_request, httpx.AsyncClient)
 
 
 def audio_extension(output_format: str) -> str:
@@ -219,6 +217,7 @@ async def process_workflow(wid: str) -> None:
                            media_dir=workflow_media_dir, save=save_workflow,
                            is_deleting=DELETING_WORKFLOWS.__contains__, cleanup_deleted=cleanup_deleted,
                            llm=llm, search_book=search_book, speech=speech, audio_extension=audio_extension,
+                           download_music=fetch_workflow_music,
                            generate_cover=generate_cover, video_command=build_video_command,
                            download_stock_videos=download_stock_videos, log_request=log_request,
                            generate_subtitles=generate_subtitles, subtitle_language=subtitle_language)
@@ -239,7 +238,7 @@ async def process_audio_regeneration(wid: str) -> None:
         wid, db=db, workflow_row=workflow_row, get_settings=get_settings,
         media_dir=workflow_media_dir, save=save_workflow,
         is_deleting=DELETING_WORKFLOWS.__contains__, regenerating=REGENERATING_AUDIO,
-        speech=speech, audio_extension=audio_extension,
+        speech=speech, audio_extension=audio_extension, download_music=fetch_workflow_music,
         generate_subtitles=generate_subtitles, subtitle_language=subtitle_language,
     )
 
@@ -456,6 +455,16 @@ def prompts_list(kind: str | None = None):
     return list_templates(db, kind)
 
 
+@app.get("/api/prompts/singletons")
+def singleton_prompts_list():
+    return list_singletons(db)
+
+
+@app.put("/api/prompts/singletons/{kind}")
+def singleton_prompt_update(kind: str, value: SingletonPromptUpdate):
+    return update_singleton(db, kind, value)
+
+
 @app.get("/api/prompts/writing-pipeline")
 def prompts_writing_pipeline():
     return writing_pipeline()
@@ -478,12 +487,12 @@ def prompt_delete(prompt_id: str):
 
 @app.get("/api/workflows")
 def workflows_list():
-    return list_workflows(db)
+    return [with_video_paths(item, MEDIA) for item in list_workflows(db)]
 
 
 @app.get("/api/workflows/{wid}")
 def workflow_get(wid: str):
-    return get_workflow(db, wid)
+    return with_video_paths(get_workflow(db, wid), MEDIA)
 
 
 @app.delete("/api/workflows/{wid}")

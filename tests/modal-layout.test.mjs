@@ -132,8 +132,8 @@ test("book creation uses bibliographic inputs and the workspace exposes search a
   assert.match(page, /重新生成此封面/);
 });
 
-test("workflow details show one writing step in a seven-step pipeline", () => {
-  assert.match(page, /"理解书籍", "文案撰写", "生成配音"/);
+test("workflow details show one writing step and a music step before narration", () => {
+  assert.match(page, /"理解书籍", "文案撰写", "背景音乐", "生成配音"/);
   assert.doesNotMatch(page, /自然化优化/);
   assert.match(page, /"生成配音", "生成字幕", "生成标签和话题"/);
   assert.match(page, /task\.tags\?\.length/);
@@ -143,13 +143,14 @@ test("workflow details show one writing step in a seven-step pipeline", () => {
   assert.match(page, /下载 SRT/);
   assert.match(page, /下载 TXT/);
   assert.match(page, /下载 JSON/);
-  assert.match(page, /const pipelineStep=Math\.max\(0,task\.step-1\)/);
+  assert.match(page, /const pipelineStep=task\.status==="completed"\?stages\.length:Math\.max\(0,task\.step-1\)/);
+  assert.match(page, /没有背景音乐/);
   assert.match(page, /pipelineFailed\?"failed":"now"/);
   assert.match(page, /制作失败，但没有记录到具体原因。/);
   assert.match(backend, /文稿生成超时，模型在限定时间内没有返回/);
   assert.match(backend, /client_factory\(timeout=300\) as client/);
   assert.match(css, /\.steps>span\.failed\{color:#97453f\}/);
-  assert.match(css, /\.steps\{display:grid;grid-template-columns:repeat\(7,minmax\(0,1fr\)\)/);
+  assert.match(css, /\.pipeline \.steps \{ grid-template-columns: repeat\(8, minmax\(0, 1fr\)\)/);
   assert.match(css, /\.taxonomy-panel/);
   assert.match(css, /\.subtitle-downloads/);
 });
@@ -170,7 +171,7 @@ test("configuration and request logs use standalone sidebar pages", () => {
   assert.match(css, /\.config-page \.modal-head\{display:none\}/);
 });
 
-test("prompt library tabs have icons subtitles and a single-column mobile editor", () => {
+test("prompt library tabs share one row with a single-column mobile editor", () => {
   assert.match(page, /className="settings-tabs prompt-tabs"/);
   assert.match(page, /<span aria-hidden="true">文<\/span>/);
   assert.match(page, /<small>查看生成流程，调整节目模板<\/small>/);
@@ -178,7 +179,8 @@ test("prompt library tabs have icons subtitles and a single-column mobile editor
   assert.match(page, /<small>定义封面风格、构图与色彩<\/small>/);
   assert.match(css, /\.config-page \.library-layout\{grid-template-columns:minmax\(0,1fr\)/);
   assert.match(css, /\.config-page \.template-composer\{position:static;top:auto\}/);
-  assert.match(css, /\.config-page \.prompt-tabs\{grid-template-columns:repeat\(2,minmax\(0,1fr\)\)/);
+  assert.match(css, /\.config-page \.prompt-tabs \{ grid-template-columns: repeat\(3, minmax\(0, 1fr\)\)/);
+  assert.doesNotMatch(css, /\.prompt-tabs\s*\{\s*grid-template-columns:\s*repeat\(2/);
 });
 
 test("workspace supports compact mobile navigation and bulk list deletion", () => {

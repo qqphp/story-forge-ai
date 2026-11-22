@@ -6,7 +6,18 @@ from typing import Any
 import httpx
 from fastapi import APIRouter, HTTPException, Query
 
-from backend.modules.contracts import ModelListRequest, SettingsPayload
+from backend.integrations.firecrawl import request_search, search_payload
+from backend.modules.contracts import FirecrawlTestRequest, ModelListRequest, SettingsPayload
+
+
+def redact_secret(value: Any, key: str) -> Any:
+    if isinstance(value, str):
+        return value.replace(key, "••••••••")
+    if isinstance(value, list):
+        return [redact_secret(item, key) for item in value]
+    if isinstance(value, dict):
+        return {redact_secret(name, key): redact_secret(item, key) for name, item in value.items()}
+    return value
 
 
 async def fetch_models(api_base: str, api_key: str) -> dict[str, Any]:
@@ -59,6 +70,44 @@ def build_router(
 
     @router.put("/api/settings")
     def settings_put(value: SettingsPayload): return public_settings(save_settings(db, get_settings(), value))
+
+    @router.post("/api/settings/firecrawl/test")
+    async def firecrawl_test(value: FirecrawlTestRequest):
+        key = value.api_key.strip()
+        if key == "••••••••" or "api_key" not in value.model_fields_set:
+            key = get_settings().get("firecrawl_api_key", "").strip()
+        if not key:
+            raise HTTPException(400, "请先填写 Firecrawl API 密钥")
+
+        try:
+            upstream = await request_search(search_payload(value.query), key, httpx.AsyncClient)
+        except httpx.TimeoutException:
+            raise HTTPException(504, "Firecrawl 搜索超时，请稍后重试") from None
+        except httpx.RequestError:
+            raise HTTPException(502, "无法连接 Firecrawl，请检查网络后重试") from None
+        except UnicodeEncodeError:
+            raise HTTPException(400, "Firecrawl API 密钥格式无效") from None
+
+        try:
+            response = upstream.json()
+        except ValueError:
+            response = None
+        result = {"http_status": upstream.status_code, "response": redact_secret(response, key)}
+        if upstream.is_success and isinstance(response, dict) and response.get("success") is True and isinstance(response.get("data"), dict):
+            return result
+        if upstream.status_code in (401, 403):
+            message = "Firecrawl 鉴权失败，请检查 API 密钥"
+        elif upstream.status_code == 429:
+            message = "Firecrawl 搜索请求达到限流，请稍后重试"
+        elif upstream.status_code in (408, 504):
+            message = "Firecrawl 搜索超时，请稍后重试"
+        elif not upstream.is_success:
+            message = f"Firecrawl 返回 HTTP {upstream.status_code}"
+        elif isinstance(response, dict) and response.get("success") is False:
+            message = "Firecrawl 搜索失败"
+        else:
+            message = "Firecrawl 未返回有效的搜索响应"
+        raise HTTPException(504 if upstream.status_code in (408, 504) else 502, {"message": message, **result})
 
     @router.get("/api/models")
     async def models():

@@ -10,22 +10,22 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-from backend.integrations.speech import build_ssml, speech_api_url, split_narration, synthesize
+from backend.integrations.speech import build_ssml, mix_background_music, speech_api_url, split_narration, synthesize
 from backend.integrations.video import probe_audio_duration
 
 
 SSML = "{http://www.w3.org/2001/10/synthesis}"
 
 
-def chinese_ssml(text, voice, rate, *music):
-    return build_ssml(text, voice, rate, lambda _: "zh-CN", *music)
+def chinese_ssml(text, voice, rate):
+    return build_ssml(text, voice, rate, lambda _: "zh-CN")
 
 
-def pcm(seconds):
+def pcm(seconds, sample=0):
     data = io.BytesIO()
     with wave.open(data, "wb") as track:
         track.setparams((1, 2, 24000, 0, "NONE", "not compressed"))
-        track.writeframes(b"\x00\x00" * round(seconds * 24000))
+        track.writeframes(sample.to_bytes(2, "little", signed=True) * round(seconds * 24000))
     return data.getvalue()
 
 
@@ -51,11 +51,10 @@ class SpeechApiAddressTests(unittest.TestCase):
 
 
 class LongNarrationTests(unittest.IsolatedAsyncioTestCase):
-    async def run_speech(self, text, output, on_request, fmt, music=None, rate=-5):
+    async def run_speech(self, text, output, on_request, fmt, rate=-5):
         return await synthesize(text, "zh-CN-XiaoxiaoNeural", rate, {"azure_speech_key": "test", "voice_format": fmt},
                                 output, chinese_ssml, Mock(), Mock(),
-                                lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(on_request), **kwargs),
-                                music, .1, .1, .1)
+                                lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(on_request), **kwargs))
 
     async def test_near_limit_segment_is_split_and_full_twelve_minutes_are_delivered(self):
         paragraph = "读" * 900 + "。"
@@ -94,20 +93,31 @@ class LongNarrationTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(output.parent.iterdir()), [output])
 
     @unittest.skipUnless(shutil.which(os.getenv("FFMPEG_PATH", "ffmpeg")) and shutil.which(os.getenv("FFPROBE_PATH", "ffprobe")), "FFmpeg and ffprobe are required")
-    async def test_segmented_audio_uses_one_continuous_music_mix(self):
-        requests = []
+    async def test_short_and_segmented_audio_keep_original_and_mix_at_full_length(self):
+        calls = []
 
         def respond(request):
-            requests.append(request)
-            if request.method == "GET":
-                return httpx.Response(200, content=pcm(.2))
-            self.assertNotIn(b"backgroundaudio", request.content)
+            self.assertEqual(request.method, "POST")
+            self.assertNotIn(b"background", request.content)
+            calls.append(request)
             return httpx.Response(200, content=pcm(2))
 
-        with tempfile.TemporaryDirectory() as temporary:
-            output = Path(temporary) / "episode.mp3"
-            result = await self.run_speech("读" * 1500, output, respond, "audio-24khz-48kbitrate-mono-mp3",
-                                           {"url": "https://music.example/demo.wav"})
-            self.assertEqual(result, output)
-            self.assertEqual([request.method for request in requests], ["POST", "POST", "GET"])
-            self.assertAlmostEqual(probe_audio_duration(result), 4, delta=.1)
+        for text, segments in (("短稿", 1), ("读" * 1500, 2)):
+            with self.subTest(segments=segments), tempfile.TemporaryDirectory() as temporary:
+                calls.clear()
+                root = Path(temporary)
+                output, music = root / "original.wav", root / "background-music.wav"
+                fmt = "riff-24khz-16bit-mono-pcm"
+                result = await self.run_speech(text, output, respond, fmt)
+                original = output.read_bytes()
+                self.assertEqual(result, output)
+                self.assertEqual(len(calls), segments)
+                music.write_bytes(pcm(.4, 4000))
+                mixed = mix_background_music(output, root / "mixed.wav", fmt, music, .25, .5, .5)
+                self.assertEqual(output.read_bytes(), original)
+                self.assertAlmostEqual(probe_audio_duration(mixed), 2 * segments, delta=.05)
+                with wave.open(str(mixed), "rb") as track:
+                    samples = memoryview(track.readframes(track.getnframes())).cast("h")
+                self.assertLess(abs(samples[100]), 100)
+                self.assertAlmostEqual(samples[24000], 1000, delta=50)
+                self.assertLess(abs(samples[-100]), 100)

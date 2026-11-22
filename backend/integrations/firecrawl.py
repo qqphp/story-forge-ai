@@ -11,6 +11,16 @@ SEARCH_URL = "https://api.firecrawl.dev/v2/search"
 RESULT_LIMIT = 5
 
 
+def search_payload(query: str) -> dict[str, Any]:
+    return {"query": query, "limit": RESULT_LIMIT, "sources": [{"type": "web"}], "timeout": 20000,
+            "scrapeOptions": {"formats": [{"type": "markdown"}], "onlyMainContent": True}}
+
+
+async def request_search(payload: dict[str, Any], key: str, client_factory: Callable[..., Any]) -> httpx.Response:
+    async with client_factory(timeout=25) as client:
+        return await client.post(SEARCH_URL, headers={"Authorization": f"Bearer {key}"}, json=payload)
+
+
 async def search_book(book: dict[str, str], settings: dict[str, Any], log_request: Callable[..., None],
                       client_factory: Callable[..., Any]) -> list[dict[str, str]]:
     key = settings.get("firecrawl_api_key")
@@ -18,16 +28,14 @@ async def search_book(book: dict[str, str], settings: dict[str, Any], log_reques
         return []
     title = book["book_title"].replace('"', " ").strip()
     query = " ".join(part for part in (f'"{title}"', book.get("author"), book.get("edition"), "图书 简介") if part)
-    payload = {"query": query[:500], "limit": RESULT_LIMIT, "sources": [{"type": "web"}], "timeout": 20000,
-               "scrapeOptions": {"formats": [{"type": "markdown"}], "onlyMainContent": True}}
+    payload = search_payload(query[:500])
     sources = []
     status = "failed"
     http_status = None
     try:
-        async with client_factory(timeout=25) as client:
-            response = await client.post(SEARCH_URL, headers={"Authorization": f"Bearer {key}"}, json=payload)
-            http_status = response.status_code
-            response.raise_for_status()
+        response = await request_search(payload, key, client_factory)
+        http_status = response.status_code
+        response.raise_for_status()
         result = response.json()
         if not isinstance(result, dict) or result.get("success") is not True or not isinstance(result.get("data"), dict):
             return []

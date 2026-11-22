@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+import shutil
 import unittest
 import xml.etree.ElementTree as ET
 import httpx
@@ -18,12 +19,13 @@ from fastapi.staticfiles import StaticFiles
 import backend.main as main
 from backend.modules.workflows import executor
 from backend.modules.workflows.broadcast import DEFAULT_WRITING_GUIDANCE, DEFAULT_WRITING_ID, PREVIOUS_WRITING_GUIDANCE, STAGES
+from backend.tests.test_speech import pcm
 
 
 def broadcast_reply(messages, script="简短内容", description="一部关于选择的小说。"):
     system = messages[0]["content"]
     if system.endswith(STAGES["research"][2]):
-        return json.dumps({"match_status": "identified", "author": "", "description": description,
+        return json.dumps({"match_status": "identified", "author": "", "description": description, "video_title": "《测试书》——关于选择",
                            "evidence": [], "interpretations": [], "unknowns": []})
     if system.endswith(STAGES["plan"][2]):
         return '{"theme":"选择","sections":[]}'
@@ -458,10 +460,14 @@ class StoryForgeApiTests(unittest.TestCase):
              patch.object(executor.subprocess, "run", return_value=FinishedVideo()):
             asyncio.run(main.process_workflow(workflow_id))
         workflow = self.client.get(f"/api/workflows/{workflow_id}").json()
-        self.assertEqual(workflow["step"], 7)
+        self.assertEqual(workflow["step"], 8)
+        self.assertEqual(workflow["description"], "一部关于选择的小说。")
+        self.assertEqual(workflow["video_title"], "《测试书》——关于选择")
         self.assertEqual(workflow["polished_drafts"][0]["review_score"], 90)
         self.assertEqual(workflow["status"], "completed")
         self.assertEqual(len(workflow["subtitles"]), len(workflow["audio"]))
+        self.assertEqual(workflow["audio"][0]["original_url"], workflow["audio"][0]["url"])
+        self.assertEqual(self.client.get("/api/request-logs?request_type=背景音乐下载").json()["total"], 0)
         self.assertTrue(workflow["subtitles"][0]["srt_url"].endswith(".srt"))
         self.assertTrue(workflow["subtitles"][0]["txt_url"].endswith(".txt"))
         self.assertTrue(workflow["subtitles"][0]["json_url"].endswith(".json"))
@@ -603,7 +609,7 @@ class StoryForgeApiTests(unittest.TestCase):
             "book_title": "百年孤独", "author": "加西亚·马尔克斯", "edition": "精装纪念版",
             "writing_prompt_ids": [writing["id"]], "source_notes": "第一章的读书笔记",
         })
-        self.assertEqual(full["step"], 3)
+        self.assertEqual(full["step"], 4)
         self.assertNotIn("source_notes", full)
         self.assertEqual(full["writing_prompts"][0]["duration_minutes"], 5)
         self.assertEqual([key for key, _ in calls], [*STAGES, "edit", "tts", "review"])
@@ -689,6 +695,50 @@ class StoryForgeApiTests(unittest.TestCase):
                           for row in logs["items"]}, {(5, "ok", 200), (0, "failed", 429), (0, "timeout", None)})
         self.assertNotIn("example-firecrawl-key", json.dumps(logs))
 
+    def test_firecrawl_configuration_test_returns_complete_provider_json(self):
+        endpoint = "/api/settings/firecrawl/test"
+        requests = []
+        api_key = "fc-unsaved-key"
+
+        def respond(request):
+            requests.append(request)
+            self.assertEqual(str(request.url), "https://api.firecrawl.dev/v2/search")
+            self.assertEqual(json.loads(request.content)["query"], "围城 钱钟书")
+            if len(requests) <= 3:
+                return httpx.Response(200, json={"success": True, "data": {"web": []}, "extra": {"markdown": "完整原文"}})
+            if len(requests) == 4:
+                return httpx.Response(401, json={"success": False, "error": f"invalid {api_key}"})
+            if len(requests) == 5:
+                return httpx.Response(429, json={"success": False, "error": "retry later"})
+            if len(requests) == 6:
+                return httpx.Response(200, content=b"invalid JSON")
+            raise httpx.ReadTimeout("provider timeout")
+
+        create_client = httpx.AsyncClient
+        with patch.dict(os.environ, {"FIRECRAWL_API_KEY": "fc-env-key"}), \
+             patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: create_client(transport=httpx.MockTransport(respond), **kw)):
+            settings = self.client.get("/api/settings").json()
+            self.assertEqual(self.client.put("/api/settings", json={**settings, "firecrawl_enabled": False}).status_code, 200)
+            body = {"query": "  围城 钱钟书  "}
+            for effective_key, field in (("fc-env-key", "••••••••"), ("fc-saved-key", "••••••••"), (api_key, api_key)):
+                if effective_key == "fc-saved-key":
+                    self.assertEqual(self.client.put("/api/settings", json={**settings, "firecrawl_enabled": False, "firecrawl_api_key": effective_key}).status_code, 200)
+                response = self.client.post(endpoint, json={**body, "api_key": field})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json(), {"http_status": 200, "response": {"success": True, "data": {"web": []}, "extra": {"markdown": "完整原文"}}})
+                self.assertEqual(requests[-1].headers["Authorization"], f"Bearer {effective_key}")
+            self.assertEqual(main.get_settings()["firecrawl_api_key"], "fc-saved-key")
+            for http_status, upstream_status, message in ((502, 401, "鉴权失败"), (502, 429, "限流"), (502, 200, "有效的搜索响应"), (504, None, "超时")):
+                response = self.client.post(endpoint, json={**body, "api_key": api_key})
+                self.assertEqual(response.status_code, http_status)
+                self.assertIn(message, response.text)
+                self.assertNotIn(api_key, response.text)
+                if upstream_status is not None:
+                    self.assertEqual(response.json()["detail"]["http_status"], upstream_status)
+            self.assertEqual(self.client.post(endpoint, json={**body, "api_key": ""}).status_code, 400)
+            self.assertEqual(self.client.post(endpoint, json={"query": "  "}).status_code, 422)
+        self.assertEqual(len(requests), 7)
+
     def test_migration_updates_only_the_unmodified_builtin_writing_prompt(self):
         for previous, expected in ((PREVIOUS_WRITING_GUIDANCE, DEFAULT_WRITING_GUIDANCE), ("我的自定义节目", "我的自定义节目")):
             with self.subTest(previous=previous):
@@ -725,7 +775,7 @@ class StoryForgeApiTests(unittest.TestCase):
         main.init_db()
         main.init_db()
         rows = [self.client.get(f"/api/workflows/{wid}").json() for wid in ids]
-        self.assertEqual([row["step"] for row in rows], [2, 3, 7])
+        self.assertEqual([row["step"] for row in rows], [2, 4, 8])
         self.assertTrue(all(row["polished_drafts"] == [{"text": "旧稿"}] for row in rows))
         pipeline = self.client.get("/api/prompts/writing-pipeline").json()
         self.assertEqual([stage["id"] for stage in pipeline["stages"]], list(STAGES))
@@ -775,19 +825,107 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertTrue(all(item["background_music_volume"] == .2 for item in workflows))
         self.assertTrue(all(item["writing_prompts"][0]["id"] == writing["id"] and item["cover_prompts"][0]["id"] == cover["id"] for item in workflows))
 
-    def test_speech_ssml_puts_background_audio_before_voice(self):
-        ssml = main.speech_ssml(
-            "带背景音乐的口播", "zh-CN-XiaoxiaoNeural", 0,
-            {"url": "https://example.com/music?a=1&b=2"}, .35, 1.5, 4,
-        )
+    def test_speech_ssml_includes_only_voice(self):
+        ssml = main.speech_ssml("带背景音乐的口播", "zh-CN-XiaoxiaoNeural", 0)
         root = ET.fromstring(ssml)
-        children = list(root)
-        self.assertEqual(children[0].tag, "{https://www.w3.org/2001/mstts}backgroundaudio")
-        self.assertTrue(children[1].tag.endswith("voice"))
-        self.assertEqual(children[0].attrib, {
-            "src": "https://example.com/music?a=1&b=2",
-            "volume": "0.35", "fadein": "1500", "fadeout": "4000",
-        })
+        self.assertEqual([child.tag for child in root], ["{http://www.w3.org/2001/10/synthesis}voice"])
+
+    @unittest.skipUnless(shutil.which(os.getenv("FFMPEG_PATH", "ffmpeg")) and shutil.which(os.getenv("FFPROBE_PATH", "ffprobe")), "FFmpeg and ffprobe are required")
+    def test_local_music_drives_only_video_audio_and_refreshes_failed_link(self):
+        music = self.client.post("/api/background-music", json={"name": "测试曲", "url": "https://music.example/bad.wav"}).json()
+        prompts = [p["id"] for p in self.client.get("/api/prompts").json() if p["kind"] == "writing"][:2]
+        options = {"background_music_id": music["id"], "writing_prompt_ids": prompts, "background_music_volume": .4}
+        audio_inputs, subtitle_inputs, calls = [], [], []
+        settings = {**main.DEFAULT_SETTINGS, "azure_speech_key": "speech-test", "voice_format": "riff-24khz-16bit-mono-pcm"}
+
+        def respond(request):
+            calls.append((request.method, request.url.path))
+            if request.url.path == "/bad.wav":
+                return httpx.Response(200, content=b"this is not audio")
+            if request.method == "GET":
+                return httpx.Response(200, content=pcm(.15, 3000))
+            self.assertNotIn(b"background", request.content)
+            return httpx.Response(200, content=pcm(1))
+
+        def subtitles(path, text, _language):
+            from backend.integrations.subtitles import write_subtitle_files
+            subtitle_inputs.append(path)
+            return write_subtitle_files(path, [{"start": 0, "end": .8, "text": text}])
+
+        def player(_ffmpeg, _cover, narration, output, **_options):
+            audio_inputs.append(narration)
+            return ["video-stub", str(output)]
+
+        run = executor.subprocess.run
+        def run_video(command, **kwargs):
+            if command[0] == "video-stub":
+                Path(command[-1]).write_bytes(b"video")
+                return executor.subprocess.CompletedProcess(command, 0, b"", b"")
+            return run(command, **kwargs)
+
+        create_client = httpx.AsyncClient
+        with patch.object(main, "get_settings", return_value=settings), patch.object(main, "llm", AsyncMock(return_value=None)), \
+             patch.object(main.httpx, "AsyncClient", side_effect=lambda **kw: create_client(transport=httpx.MockTransport(respond), **kw)), \
+             patch.object(main, "generate_subtitles", side_effect=subtitles), \
+             patch.object(main, "generate_cover", AsyncMock(return_value=(True, "测试"))), \
+             patch("backend.integrations.player.player_command", side_effect=player), \
+             patch.object(executor.subprocess, "run", side_effect=run_video):
+            created = self.client.post("/api/workflows", json={"book_title": "测试书", **options})
+            wid = created.json()["id"]
+            endpoint = f"/api/workflows/{wid}"
+            task = self.client.get(endpoint).json()
+            self.assertEqual((task["status"], task["step"]), ("failed", 3))
+            self.assertIn("有效音频", task["error"])
+            self.assertEqual(calls, [("GET", "/bad.wav")])
+            folder = main.MEDIA / task["output_dir"]
+            self.assertEqual(list(folder.iterdir()), [])
+
+            self.client.put(f"/api/background-music/{music['id']}", json={"name": "测试曲", "url": "https://music.example/good.wav?token=signed"})
+            self.assertEqual(self.client.post(endpoint + "/retry").status_code, 202)
+            task = self.client.get(endpoint).json()
+            self.assertEqual(task["status"], "completed", task.get("error"))
+            self.assertEqual(task["background_music_file"], "background-music.wav")
+            self.assertEqual(task["creation_params"]["background_music"]["url"], "https://music.example/bad.wav")
+            self.assertEqual(len(task["audio"]), 2)
+            mixed = [folder / Path(audio["url"]).name for audio in task["audio"]]
+            originals = [folder / Path(audio["original_url"]).name for audio in task["audio"]]
+            self.assertEqual(subtitle_inputs, originals)
+            self.assertEqual(audio_inputs, [mixed[0], mixed[0], mixed[1], mixed[1]])
+            self.assertEqual(calls[:4], [("GET", "/bad.wav"), ("GET", "/good.wav"), ("POST", "/cognitiveservices/v1"), ("POST", "/cognitiveservices/v1")])
+            for original, with_music in zip(originals, mixed):
+                self.assertEqual(original.read_bytes(), pcm(1))
+                self.assertNotEqual(original.read_bytes(), with_music.read_bytes())
+
+            with patch.object(executor, "mix_background_music", side_effect=RuntimeError("FFmpeg 混音失败")):
+                self.assertEqual(self.client.post(endpoint + "/regenerate-audio", json={"voice": "en-US-JennyNeural"}).status_code, 202)
+            unchanged = self.client.get(endpoint).json()
+            self.assertIn("混音失败", unchanged["audio_error"])
+            self.assertEqual(unchanged["audio"], task["audio"])
+            self.assertTrue(all(path.is_file() for path in [*originals, *mixed]))
+
+            self.assertEqual(self.client.post(endpoint + "/regenerate-audio", json={"voice": "en-US-JennyNeural"}).status_code, 202)
+            regenerated = self.client.get(endpoint).json()
+            self.assertEqual(regenerated["audio_error"], "")
+            self.assertEqual(regenerated["videos"], task["videos"])
+            self.assertEqual(subtitle_inputs[-2:], [folder / Path(audio["original_url"]).name for audio in regenerated["audio"]])
+            self.assertTrue(all(not path.exists() for path in [*originals, *mixed]))
+            self.assertEqual(self.client.post(endpoint + "/regenerate-video").status_code, 202)
+            latest_mix = [folder / Path(audio["url"]).name for audio in regenerated["audio"]]
+            self.assertEqual(audio_inputs[-4:], [latest_mix[0], latest_mix[0], latest_mix[1], latest_mix[1]])
+
+            batch = self.client.post("/api/workflows/batch", json={**options, "books": [{"book_title": "甲"}, {"book_title": "乙"}]}).json()
+            for entry in batch["workflows"]:
+                book = self.client.get(f"/api/workflows/{entry['id']}").json()
+                self.assertEqual(book["status"], "completed", book.get("error"))
+                self.assertTrue(all(audio["url"] != audio["original_url"] for audio in book["audio"]))
+
+        logs = self.client.get("/api/request-logs?request_type=背景音乐下载").json()["items"]
+        self.assertEqual(len(logs), 4)
+        self.assertEqual({row["request_url"] for row in logs}, {"https://music.example/bad.wav", "https://music.example/good.wav"})
+        self.assertEqual({row["request_params"]["status"] for row in logs}, {"ok", "failed"})
+        self.assertEqual(sum(method == "GET" for method, _ in calls), 4)
+        speech_logs = self.client.get("/api/request-logs?request_type=配音生成").json()["items"]
+        self.assertTrue(all("background" not in json.dumps(row) for row in speech_logs))
 
     def test_batch_runner_processes_workflows_concurrently(self):
         active = 0
@@ -1014,6 +1152,8 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertNotEqual(item["covers"][1]["url"], covers[1]["url"])
         self.assertTrue((output / Path(item["covers"][1]["url"]).name).is_file())
         for key, expected in assets.items():
+            if key == "videos":
+                expected = [{**video, "absolute_path": None} for video in expected]
             self.assertEqual(item[key], expected)
 
     def test_cover_regeneration_failure_conflicts_and_restart_keep_old_images(self):
@@ -1284,6 +1424,7 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertFalse(regenerated["audio_regenerating"])
         self.assertEqual(regenerated["audio_error"], "")
         self.assertEqual(regenerated["voices"], ["en-US-JennyNeural"])
+        self.assertEqual(regenerated["creation_params"], before["creation_params"])
         self.assertEqual(len(regenerated["audio"]), 1)
         self.assertEqual(regenerated["audio"][0]["voice"], "en-US-JennyNeural")
         self.assertEqual(regenerated["audio"][0]["speech_rate"], before["audio"][0]["speech_rate"])

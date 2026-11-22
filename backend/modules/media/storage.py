@@ -51,3 +51,23 @@ def cleanup_workflow_media(
     removed = sum(1 for candidate in target.rglob("*") if candidate.is_file())
     shutil.rmtree(target)
     return removed
+
+
+def with_video_paths(item: dict[str, Any], media_root: Path) -> dict[str, Any]:
+    """Resolve only existing videos directly inside this workflow's media folder."""
+    videos = []
+    for video in item.get("videos", []):
+        absolute_path = None
+        try:
+            folder = workflow_media_dir(media_root, item.get("output_dir", ""))
+            prefix = f"/media/{item['output_dir']}/"
+            url = video.get("url", "")
+            if url.startswith(prefix):
+                name = url[len(prefix):]
+                target = (folder / name).resolve()
+                if name and target.parent == folder and target.suffix.lower() == ".mp4" and target.is_file():
+                    absolute_path = str(target)
+        except (ValueError, RuntimeError, OSError, KeyError):
+            pass
+        videos.append({**video, "absolute_path": absolute_path})
+    return {**item, "videos": videos}
