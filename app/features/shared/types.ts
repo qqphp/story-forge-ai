@@ -31,6 +31,14 @@ export type Asset = {
 };
 
 export type NarrationAsset = Asset & { original_url?: string };
+export type AudioRegenerateOptions = {
+  voice: string;
+  speech_rate: number;
+  background_music_id: string | null;
+  background_music_volume: number;
+  background_music_fade_in: number;
+  background_music_fade_out: number;
+};
 export type SubtitleTrack = { draft_id: string; voice: string; srt_url: string; txt_url: string; json_url: string };
 
 export type Draft = { id: string; prompt: string; text: string; prompt_name?: string | null; review_score?: number | null };

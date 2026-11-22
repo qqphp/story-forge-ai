@@ -13,7 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
-from backend.modules.contracts import BookCreate, WorkflowOptions
+from backend.modules.contracts import AudioRegenerateRequest, BookCreate, WorkflowOptions
 from backend.modules.workflows.broadcast import DEFAULT_WRITING_ID
 
 
@@ -131,7 +131,7 @@ def _queue_regeneration(db: Callable[[], AbstractContextManager[Any]], wid: str,
             raise HTTPException(409, f"只有已完成的作品可以重新生成{label}")
         payload = json.loads(row["payload"])
         _require_no_regeneration(payload)
-        yield payload
+        yield conn, payload
         conn.execute("UPDATE workflows SET payload=?,updated_at=? WHERE id=?", (json.dumps(payload, ensure_ascii=False), int(time.time()), wid))
 
 
@@ -141,7 +141,7 @@ def queue_video_regeneration(
     wid: str,
 ) -> None:
     """Mark a completed workflow so only its video can be composed again."""
-    with _queue_regeneration(db, wid, "视频") as payload:
+    with _queue_regeneration(db, wid, "视频") as (_, payload):
         if not payload.get("audio"):
             raise HTTPException(409, "缺少配音，无法重新生成视频")
         if not payload.get("covers"):
@@ -154,22 +154,41 @@ def queue_audio_regeneration(
     db: Callable[[], AbstractContextManager[Any]],
     regenerating: set[str],
     wid: str,
-    voice: str,
+    request: AudioRegenerateRequest,
 ) -> None:
     """Mark a completed workflow so its narration and subtitles can be replaced."""
-    voice = voice.strip()
-    if not voice:
-        raise HTTPException(422, "请选择音色")
-    with _queue_regeneration(db, wid, "配音") as payload:
+    with _queue_regeneration(db, wid, "配音") as (conn, payload):
         if not payload.get("polished_drafts"):
             raise HTTPException(409, "缺少分享稿，无法重新生成配音")
-        payload.update(audio_regenerating=True, audio_error="", audio_regenerate_voice=voice)
+        values = request.model_dump(exclude_unset=True)
+        music = payload.get("background_music")
+        if "background_music_id" in values:
+            music_id = values.pop("background_music_id")
+            if music_id is None:
+                music = None
+            else:
+                row = conn.execute("SELECT id,name,url,category FROM background_music WHERE id=?", (music_id,)).fetchone()
+                if row:
+                    music = dict(row)
+                elif not music or music.get("id") != music_id:
+                    raise HTTPException(422, "选择的背景音乐不存在")
+        options = {key: payload[key] for key in ("speech_rate", "background_music_volume",
+                   "background_music_fade_in", "background_music_fade_out") if key in payload}
+        if "speech_rate" not in options:
+            for audio in payload.get("audio") or []:
+                if audio.get("speech_rate") is not None:
+                    options["speech_rate"] = audio["speech_rate"]
+                    break
+        voice = values.pop("voice")
+        options.update(values, voices=[voice], background_music=music)
+        payload.update(audio_regenerating=True, audio_error="",
+                       audio_regenerate_job={"id": uuid.uuid4().hex, "options": options})
     regenerating.add(wid)
 
 
 def queue_cover_regeneration(db: Callable[[], AbstractContextManager[Any]], wid: str, cover_url: str) -> dict[str, str]:
     job = {"cover_url": cover_url, "id": uuid.uuid4().hex}
-    with _queue_regeneration(db, wid, "封面") as payload:
+    with _queue_regeneration(db, wid, "封面") as (_, payload):
         if not any(cover.get("url") == cover_url for cover in payload.get("covers", [])):
             raise HTTPException(404, "这张封面不存在或已被替换，请刷新后重试")
         payload.update(cover_regenerating=job, cover_error=None)
@@ -197,6 +216,8 @@ def release_interrupted_video_regenerations(db: Callable[[], AbstractContextMana
             if payload.get("audio_regenerating"):
                 payload["audio_regenerating"] = False
                 payload["audio_error"] = "重新生成已中断，请再试一次"
+                payload.pop("audio_regenerate_job", None)
+                payload.pop("audio_regenerate_voice", None)
                 changed = True
             if job := payload.get("cover_regenerating"):
                 payload["cover_regenerating"] = None

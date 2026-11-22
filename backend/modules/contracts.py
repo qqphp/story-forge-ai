@@ -44,6 +44,11 @@ class WorkflowCreate(WorkflowOptions, BookCreate):
 
 class AudioRegenerateRequest(BaseModel):
     voice: str = Field(min_length=1, max_length=120)
+    speech_rate: int = Field(default=0, ge=-50, le=100)
+    background_music_id: str | None = Field(default=None, max_length=40)
+    background_music_volume: float = Field(default=.2, ge=0, le=1)
+    background_music_fade_in: float = Field(default=2, ge=0, le=10)
+    background_music_fade_out: float = Field(default=2, ge=0, le=10)
 
     @field_validator("voice")
     @classmethod

@@ -200,8 +200,8 @@ async def speech(text: str, voice: str, rate: int, settings: dict[str, Any], out
                             log_request, httpx.AsyncClient)
 
 
-async def fetch_workflow_music(url: str, output_dir: Path, wid: str) -> Path:
-    return await download_background_music(url, output_dir, wid, log_request, httpx.AsyncClient)
+async def fetch_workflow_music(url: str, output_dir: Path, wid: str, *, filename_stem: str = "background-music") -> Path:
+    return await download_background_music(url, output_dir, wid, log_request, httpx.AsyncClient, filename_stem=filename_stem)
 
 
 def audio_extension(output_format: str) -> str:
@@ -236,7 +236,7 @@ async def process_video_regeneration(wid: str) -> None:
 async def process_audio_regeneration(wid: str) -> None:
     await regenerate_workflow_audio(
         wid, db=db, workflow_row=workflow_row, get_settings=get_settings,
-        media_dir=workflow_media_dir, save=save_workflow,
+        media_dir=workflow_media_dir,
         is_deleting=DELETING_WORKFLOWS.__contains__, regenerating=REGENERATING_AUDIO,
         speech=speech, audio_extension=audio_extension, download_music=fetch_workflow_music,
         generate_subtitles=generate_subtitles, subtitle_language=subtitle_language,
@@ -544,7 +544,7 @@ def workflow_regenerate_video(wid: str, tasks: BackgroundTasks):
 
 @app.post("/api/workflows/{wid}/regenerate-audio", status_code=202)
 def workflow_regenerate_audio(wid: str, value: AudioRegenerateRequest, tasks: BackgroundTasks):
-    queue_audio_regeneration(db, REGENERATING_AUDIO, wid, value.voice)
+    queue_audio_regeneration(db, REGENERATING_AUDIO, wid, value)
     tasks.add_task(process_audio_regeneration, wid)
     return {"id": wid, "status": "completed", "audio_regenerating": True}
 

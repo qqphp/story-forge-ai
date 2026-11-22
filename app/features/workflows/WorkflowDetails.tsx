@@ -27,8 +27,8 @@ export function WorkflowDetails({task}:{task:Workflow}) {
     ["淡出时间",params.background_music_fade_out===undefined?"未记录":`${params.background_music_fade_out} 秒`],
   ];
   return <div className="workflow-details">
-    <section className="result-section creation-details"><h3>创建参数</h3>
-      {!task.creation_params&&<p className="history-note">此作品为历史记录，部分参数未保存，且可能无法还原最初音色。以下展示历史保存值。</p>}
+    <section className="result-section creation-details"><h3>作品参数</h3>
+      {!task.creation_params&&<p className="history-note">此作品为历史记录，部分参数可能未保存。以下展示当前保存值。</p>}
       <dl className="creation-grid">{rows.map(([label,text])=><div key={label}><dt>{label}</dt><dd>{text}</dd></div>)}</dl>
       {([['writing_prompts','分享稿提示词'],['cover_prompts','封面提示词']] as const).map(([key,label])=><div className="creation-prompts" key={key}><h4>{label}</h4>
         {params[key]?.length?params[key]?.map(prompt=><details key={prompt.id}><summary>{prompt.name}{prompt.duration_minutes?` · ${prompt.duration_minutes} 分钟`:""}{key==="cover_prompts"&&prompt.image_sizes?.length?` · ${prompt.image_sizes.join("、")}`:""}</summary><p>{prompt.text}</p></details>):<p>未记录</p>}

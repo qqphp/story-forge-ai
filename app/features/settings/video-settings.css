@@ -299,6 +299,27 @@
   gap: 16px;
 }
 
+.audio-regenerate.audio-regenerate-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-items: stretch;
+  gap: 14px;
+}
+
+.audio-regenerate-form fieldset {
+  min-width: 0;
+  padding: 0;
+  border: 0;
+}
+
+.audio-regenerate-form > .primary {
+  justify-self: end;
+}
+
+.audio-regenerate-form fieldset:disabled {
+  opacity: .65;
+}
+
 .video-regenerate,
 .audio-regenerate {
   display: flex;

@@ -919,11 +919,78 @@ class StoryForgeApiTests(unittest.TestCase):
                 self.assertEqual(book["status"], "completed", book.get("error"))
                 self.assertTrue(all(audio["url"] != audio["original_url"] for audio in book["audio"]))
 
+            regen = endpoint + "/regenerate-audio"
+            current = self.client.get(endpoint).json()
+            old_music = folder / current["background_music_file"]
+            new_music = self.client.post("/api/background-music", json={"name": "新音乐", "url": "https://music.example/next.wav"}).json()
+            bad_music = self.client.post("/api/background-music", json={"name": "失效音乐", "url": "https://music.example/bad.wav"}).json()
+            replacement = {"voice": "en-US-GuyNeural", "speech_rate": -15, "background_music_id": new_music["id"],
+                           "background_music_volume": .35, "background_music_fade_in": .5, "background_music_fade_out": .25}
+            self.assertEqual(self.client.post(regen, json={**replacement, "speech_rate": 101}).status_code, 422)
+            self.assertEqual(self.client.post(regen, json={**replacement, "background_music_id": "missing"}).status_code, 422)
+            original_files = {path.name for path in folder.iterdir()}
+            self.assertEqual(self.client.post(regen, json={**replacement, "background_music_id": bad_music["id"]}).status_code, 202)
+            after_bad_download = self.client.get(endpoint).json()
+            self.assertIn("有效音频", after_bad_download["audio_error"])
+            with patch.object(main, "generate_subtitles", side_effect=RuntimeError("字幕服务失败")):
+                self.assertEqual(self.client.post(regen, json=replacement).status_code, 202)
+            after_bad_subtitles = self.client.get(endpoint).json()
+            self.assertIn("字幕服务失败", after_bad_subtitles["audio_error"])
+            for failed in (after_bad_download, after_bad_subtitles):
+                for key in ("creation_params", "background_music", "background_music_file", "audio", "subtitles", "videos"):
+                    self.assertEqual(failed[key], current[key])
+            self.assertEqual({path.name for path in folder.iterdir()}, original_files)
+
+            self.assertEqual(self.client.post(regen, json=replacement).status_code, 202)
+            updated = self.client.get(endpoint).json()
+            self.assertEqual(updated["audio_error"], "")
+            self.assertEqual(updated["creation_params"], {**current["creation_params"],
+                "voices": [replacement["voice"]], "speech_rate": -15, "background_music": updated["background_music"],
+                "background_music_volume": .35, "background_music_fade_in": .5, "background_music_fade_out": .25})
+            self.assertEqual(updated["background_music"]["id"], new_music["id"])
+            self.assertEqual(updated["videos"], current["videos"])
+            self.assertNotEqual(updated["background_music_file"], old_music.name)
+            self.assertFalse(old_music.exists())
+            self.assertTrue((folder / updated["background_music_file"]).is_file())
+            self.assertEqual(subtitle_inputs[-2:], [folder / Path(audio["original_url"]).name for audio in updated["audio"]])
+            self.assertTrue(all(audio["url"] != audio["original_url"] and audio["speech_rate"] == -15 for audio in updated["audio"]))
+
+            self.assertEqual(self.client.post(regen, json={"voice": replacement["voice"], "background_music_volume": 0}).status_code, 202)
+            quiet = self.client.get(endpoint).json()
+            self.assertEqual(quiet["background_music_file"], updated["background_music_file"])
+            self.assertEqual(quiet["background_music_volume"], 0)
+            self.assertEqual(quiet["speech_rate"], -15)
+            self.assertEqual(quiet["background_music_fade_out"], .25)
+
+            self.client.put(f"/api/background-music/{new_music['id']}", json={"name": "新音乐", "url": "https://music.example/updated.wav"})
+            self.assertEqual(self.client.post(regen, json={"voice": replacement["voice"], "background_music_id": new_music["id"]}).status_code, 202)
+            refreshed = self.client.get(endpoint).json()
+            self.assertEqual(refreshed["background_music"]["url"], "https://music.example/updated.wav")
+            self.assertNotEqual(refreshed["background_music_file"], quiet["background_music_file"])
+            (folder / refreshed["background_music_file"]).unlink()
+            self.client.delete(f"/api/background-music/{new_music['id']}")
+            self.assertEqual(self.client.post(regen, json={"voice": replacement["voice"], "background_music_id": new_music["id"]}).status_code, 202)
+            restored = self.client.get(endpoint).json()
+            self.assertTrue((folder / restored["background_music_file"]).is_file())
+            self.assertEqual(restored["background_music"], refreshed["background_music"])
+
+            self.assertEqual(self.client.post(regen, json={"voice": replacement["voice"], "background_music_id": None}).status_code, 202)
+            dry = self.client.get(endpoint).json()
+            self.assertEqual(dry["audio_error"], "")
+            self.assertIsNone(dry["background_music_file"])
+            self.assertIsNone(dry["creation_params"]["background_music"])
+            self.assertFalse((folder / restored["background_music_file"]).exists())
+            self.assertTrue(all(audio["url"] == audio["original_url"] for audio in dry["audio"]))
+            self.assertEqual(self.client.post(endpoint + "/regenerate-video").status_code, 202)
+            dry_inputs = [folder / Path(audio["original_url"]).name for audio in dry["audio"]]
+            self.assertEqual(audio_inputs[-4:], [dry_inputs[0], dry_inputs[0], dry_inputs[1], dry_inputs[1]])
+
         logs = self.client.get("/api/request-logs?request_type=背景音乐下载").json()["items"]
-        self.assertEqual(len(logs), 4)
-        self.assertEqual({row["request_url"] for row in logs}, {"https://music.example/bad.wav", "https://music.example/good.wav"})
+        self.assertEqual(len(logs), 9)
+        self.assertEqual({row["request_url"] for row in logs},
+                         {f"https://music.example/{name}.wav" for name in ("bad", "good", "next", "updated")})
         self.assertEqual({row["request_params"]["status"] for row in logs}, {"ok", "failed"})
-        self.assertEqual(sum(method == "GET" for method, _ in calls), 4)
+        self.assertEqual(sum(method == "GET" for method, _ in calls), 9)
         speech_logs = self.client.get("/api/request-logs?request_type=配音生成").json()["items"]
         self.assertTrue(all("background" not in json.dumps(row) for row in speech_logs))
 
@@ -1424,7 +1491,7 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertFalse(regenerated["audio_regenerating"])
         self.assertEqual(regenerated["audio_error"], "")
         self.assertEqual(regenerated["voices"], ["en-US-JennyNeural"])
-        self.assertEqual(regenerated["creation_params"], before["creation_params"])
+        self.assertEqual(regenerated["creation_params"], {**before["creation_params"], "voices": ["en-US-JennyNeural"]})
         self.assertEqual(len(regenerated["audio"]), 1)
         self.assertEqual(regenerated["audio"][0]["voice"], "en-US-JennyNeural")
         self.assertEqual(regenerated["audio"][0]["speech_rate"], before["audio"][0]["speech_rate"])

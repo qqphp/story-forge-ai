@@ -47,3 +47,30 @@ def save_workflow(
              progress if progress is not None else row["progress"], int(time.time()),
              json.dumps(payload, ensure_ascii=False), wid),
         )
+
+
+def finish_audio_regeneration(
+    db: Callable[[], AbstractContextManager[Any]], wid: str, job_id: str, *,
+    options: dict[str, Any] | None = None, assets: dict[str, Any] | None = None, error: str = "",
+) -> bool:
+    """Publish one completed audio job or release it after a failure."""
+    with db() as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("SELECT payload FROM workflows WHERE id=? AND status='completed'", (wid,)).fetchone()
+        if not row:
+            return False
+        payload = json.loads(row["payload"])
+        job = payload.get("audio_regenerate_job") or {}
+        if not payload.get("audio_regenerating") or job.get("id") != job_id:
+            return False
+        if options is not None and assets is not None:
+            payload.update(options)
+            payload.update(assets)
+            if isinstance(payload.get("creation_params"), dict):
+                payload["creation_params"].update(options)
+        payload.pop("audio_regenerate_job", None)
+        payload.pop("audio_regenerate_voice", None)
+        payload.update(audio_regenerating=False, audio_error=error)
+        conn.execute("UPDATE workflows SET payload=?,updated_at=? WHERE id=?",
+                     (json.dumps(payload, ensure_ascii=False), int(time.time()), wid))
+    return True

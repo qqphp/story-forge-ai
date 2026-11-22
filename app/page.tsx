@@ -2,7 +2,7 @@
 
 import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { API_BASE as API } from "@/app/lib/api";
-import type { AppSettings, Asset, BackgroundMusic, PromptTemplate, VoiceItem, Workflow, WorkspacePage } from "@/app/features/shared/types";
+import type { AppSettings, Asset, AudioRegenerateOptions, BackgroundMusic, PromptTemplate, VoiceItem, Workflow, WorkspacePage } from "@/app/features/shared/types";
 import { Pagination } from "@/app/shared/ui/Pagination";
 import { Status, TaskCard, TaskList } from "@/app/features/workflows/WorkflowList";
 import { RequestLogsPage } from "@/app/features/request-logs/RequestLogsPage";
@@ -15,6 +15,7 @@ import { defaultSettings, speechFormats } from "@/app/features/settings/defaults
 import { VoiceCenter } from "@/app/features/voices/VoiceCenter";
 import { normalizeVoiceItem } from "@/app/features/voices/voice-catalog";
 import { useMusicSelection } from "@/app/features/workflows/useMusicSelection";
+import type { MusicChoice } from "@/app/features/workflows/useMusicSelection";
 import { SubtitleSettings } from "@/app/features/settings/SubtitleSettings";
 import { FirecrawlSearchTest } from "@/app/features/settings/FirecrawlSearchTest";
 const stages = ["理解书籍", "文案撰写", "背景音乐", "生成配音", "生成字幕", "生成标签和话题", "创作封面", "合成视频"];
@@ -158,7 +159,7 @@ export default function Home() {
 
       {showCreate && <CreateDialog connected={connected} onClose={() => setShowCreate(false)} onSubmit={createWorkflow} />}
       {showBatch && <BatchCreateDialog connected={connected} onClose={()=>setShowBatch(false)} onSubmit={createBatch}/>}
-      {selected && <DetailPanel key={selected.id} task={selected} onClose={() => setSelected(null)} onRetry={async () => { const res=await fetch(`${API}/api/workflows/${selected.id}/retry`, {method:"POST"}); if(!res.ok){setToast("重试未启动，请刷新作品状态后再试");return;} setToast("已重新开始制作"); await loadTasks(); }} onDelete={async()=>{const res=await fetch(`${API}/api/workflows/${selected.id}`,{method:"DELETE"});if(!res.ok)throw new Error("删除失败");setSelected(null);setToast("作品及相关产物已删除");await loadTasks();}} onRegenerateVideo={async()=>{if(!connected)throw new Error("请先连接服务后再重新生成视频");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-video`,{method:"POST"});if(!res.ok){const data=await res.json().catch(()=>({}));const detail=data.detail;throw new Error(typeof detail==="string"?detail:"重新生成失败，请稍后重试")}setToast("已按当前视频设置开始重新生成");await loadTasks();}} onRegenerateAudio={async(voice)=>{if(!connected)throw new Error("请先连接服务后再重新生成配音");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-audio`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({voice})});if(!res.ok){const data=await res.json().catch(()=>({}));const detail=data.detail;throw new Error(typeof detail==="string"?detail:"重新生成配音失败，请稍后重试")}setToast("已开始重新生成配音和字幕");await loadTasks();}} onRegenerateCover={async(coverUrl)=>{if(!connected)throw new Error("请先连接服务后再重新生成封面");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-cover`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({cover_url:coverUrl})});if(!res.ok){const data=await res.json().catch(()=>({}));throw new Error(typeof data.detail==="string"?data.detail:"重新生成封面失败，请稍后重试")}setToast("已提交这张封面的生成任务");await loadTasks();}} />}
+      {selected && <DetailPanel key={selected.id} task={selected} connected={connected} onClose={() => setSelected(null)} onRetry={async () => { const res=await fetch(`${API}/api/workflows/${selected.id}/retry`, {method:"POST"}); if(!res.ok){setToast("重试未启动，请刷新作品状态后再试");return;} setToast("已重新开始制作"); await loadTasks(); }} onDelete={async()=>{const res=await fetch(`${API}/api/workflows/${selected.id}`,{method:"DELETE"});if(!res.ok)throw new Error("删除失败");setSelected(null);setToast("作品及相关产物已删除");await loadTasks();}} onRegenerateVideo={async()=>{if(!connected)throw new Error("请先连接服务后再重新生成视频");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-video`,{method:"POST"});if(!res.ok){const data=await res.json().catch(()=>({}));const detail=data.detail;throw new Error(typeof detail==="string"?detail:"重新生成失败，请稍后重试")}setToast("已按当前视频设置开始重新生成");await loadTasks();}} onRegenerateAudio={async(options)=>{if(!connected)throw new Error("请先连接服务后再重新生成配音");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-audio`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(options)});if(!res.ok){const data=await res.json().catch(()=>({}));const detail=data.detail;throw new Error(typeof detail==="string"?detail:"重新生成配音失败，请稍后重试")}setToast("已开始重新生成配音和字幕");await loadTasks();}} onRegenerateCover={async(coverUrl)=>{if(!connected)throw new Error("请先连接服务后再重新生成封面");const res=await fetch(`${API}/api/workflows/${selected.id}/regenerate-cover`,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({cover_url:coverUrl})});if(!res.ok){const data=await res.json().catch(()=>({}));throw new Error(typeof data.detail==="string"?data.detail:"重新生成封面失败，请稍后重试")}setToast("已提交这张封面的生成任务");await loadTasks();}} />}
       {toast && <div className="toast" role="status" onAnimationEnd={() => setToast("")}>{toast}</div>}
       </section>
     </main>
@@ -186,7 +187,7 @@ function CreateDialog({ connected, onClose, onSubmit }: { connected: boolean; on
   </form></div>;
 }
 
-function MusicMixControl({musicLoading,music,musicId,setMusicId,volume,setVolume,fadeIn,setFadeIn,fadeOut,setFadeOut}:{musicLoading:boolean;music:BackgroundMusic[];musicId:string;setMusicId:(id:string)=>void;volume:number;setVolume:(value:number)=>void;fadeIn:number;setFadeIn:(value:number)=>void;fadeOut:number;setFadeOut:(value:number)=>void}) {
+function MusicMixControl({musicLoading,music,musicId,setMusicId,volume,setVolume,fadeIn,setFadeIn,fadeOut,setFadeOut}:{musicLoading:boolean;music:MusicChoice[];musicId:string;setMusicId:(id:string)=>void;volume:number;setVolume:(value:number)=>void;fadeIn:number;setFadeIn:(value:number)=>void;fadeOut:number;setFadeOut:(value:number)=>void}) {
   return <section className="workflow-music"><div><h3>背景音乐</h3><p>选填，背景音乐会从节目开头持续到结尾</p></div><label>选择背景音乐<select disabled={musicLoading} value={musicId} onChange={e=>setMusicId(e.target.value)}><option value="">不使用背景音乐</option>{music.map(item=><option key={item.id} value={item.id}>{item.name}{item.category?` · ${item.category}`:""}</option>)}</select></label>{musicId&&<div className="music-mix-grid"><label><span>音量 <b>{volume.toFixed(2)}</b></span><input type="range" min="0" max="1" step="0.05" value={volume} onChange={e=>setVolume(Number(e.target.value))}/></label><label><span>淡入时间 <b>{fadeIn} 秒</b></span><input type="range" min="0" max="10" step="0.5" value={fadeIn} onChange={e=>setFadeIn(Number(e.target.value))}/></label><label><span>淡出时间 <b>{fadeOut} 秒</b></span><input type="range" min="0" max="10" step="0.5" value={fadeOut} onChange={e=>setFadeOut(Number(e.target.value))}/></label></div>}</section>;
 }
 
@@ -322,20 +323,35 @@ function CoverGallery({covers,bookTitle,coverPrompts,onRegenerate,regenerating,b
   </section>;
 }
 
-function DetailPanel({task,onClose,onRetry,onDelete,onRegenerateVideo,onRegenerateAudio,onRegenerateCover}:{task:Workflow;onClose:()=>void;onRetry:()=>void;onDelete:()=>Promise<void>;onRegenerateVideo:()=>Promise<void>;onRegenerateAudio:(voice:string)=>Promise<void>;onRegenerateCover:(url:string)=>Promise<void>}) {
+function DetailPanel({task,connected,onClose,onRetry,onDelete,onRegenerateVideo,onRegenerateAudio,onRegenerateCover}:{task:Workflow;connected:boolean;onClose:()=>void;onRetry:()=>void;onDelete:()=>Promise<void>;onRegenerateVideo:()=>Promise<void>;onRegenerateAudio:(options:AudioRegenerateOptions)=>Promise<void>;onRegenerateCover:(url:string)=>Promise<void>}) {
   const [tab,setTab]=useState("overview"); const [compare,setCompare]=useState(0); const [confirmDelete,setConfirmDelete]=useState(false); const [deleting,setDeleting]=useState(false); const [deleteError,setDeleteError]=useState("");
   const [videoBusy,setVideoBusy]=useState(false); const [videoMessage,setVideoMessage]=useState("");
   const [audioBusy,setAudioBusy]=useState(false); const [audioMessage,setAudioMessage]=useState("");
   const [coverBusy,setCoverBusy]=useState<string|null>(null);
   const [coverMessage,setCoverMessage]=useState<{cover_url:string;message:string}|null>(null);
-  const [voices,setVoices]=useState<string[]>([]); const [voice,setVoice]=useState(task.audio?.[0]?.voice||"zh-CN-XiaoxiaoNeural");
+  const [voices,setVoices]=useState<string[]>([]); const [voice,setVoice]=useState(task.voices?.[0]||task.audio?.[0]?.voice||"zh-CN-XiaoxiaoNeural");
+  const [speechRate,setSpeechRate]=useState(task.speech_rate??task.audio?.[0]?.speech_rate??0);
+  const [musicVolume,setMusicVolume]=useState(task.background_music_volume??.2);
+  const [fadeIn,setFadeIn]=useState(task.background_music_fade_in??2);
+  const [fadeOut,setFadeOut]=useState(task.background_music_fade_out??2);
+  const {music,musicId,setMusicId,musicLoading}=useMusicSelection(connected&&tab==="audio"&&task.status==="completed",task.background_music??null);
   useEffect(()=>{let cancelled=false;fetch(`${API}/api/voices`).then(r=>r.json()).then(data=>{if(cancelled)return;const names=(data.items||[]).map((item:VoiceItem)=>item.short_name).filter(Boolean);const list=names.length?names:(data.voices||[]);if(list.length)setVoices(list)}).catch(()=>{});return()=>{cancelled=true}},[]);
   const videoRegenerating=videoBusy||!!task.video_regenerating;
   const audioRegenerating=audioBusy||!!task.audio_regenerating;
   const coverRegenerating=coverBusy||task.cover_regenerating?.cover_url||null;
   const voiceChoices=voices.includes(voice)?voices:[voice,...voices];
   const regenerateVideo=async()=>{setVideoBusy(true);setVideoMessage("");try{await onRegenerateVideo()}catch(error){setVideoMessage(error instanceof Error?error.message:"重新生成失败，请稍后重试")}finally{setVideoBusy(false)}};
-  const regenerateAudio=async()=>{setAudioBusy(true);setAudioMessage("");try{await onRegenerateAudio(voice)}catch(error){setAudioMessage(error instanceof Error?error.message:"重新生成配音失败，请稍后重试")}finally{setAudioBusy(false)}};
+  const audioFormDisabled=!connected||audioRegenerating||videoRegenerating||!!coverRegenerating;
+  const regenerateAudio=async(event:FormEvent)=>{
+    event.preventDefault();
+    if(audioFormDisabled||musicLoading||!voice.trim())return;
+    setAudioBusy(true);setAudioMessage("");
+    try {
+      await onRegenerateAudio({voice,speech_rate:speechRate,background_music_id:musicId||null,
+        background_music_volume:musicVolume,background_music_fade_in:fadeIn,background_music_fade_out:fadeOut});
+    }catch(error){setAudioMessage(error instanceof Error?error.message:"重新生成配音失败，请稍后重试")}
+    finally{setAudioBusy(false)}
+  };
   const regenerateCover=async(url:string)=>{setCoverBusy(url);setCoverMessage(null);try{await onRegenerateCover(url)}catch(error){setCoverMessage({cover_url:url,message:error instanceof Error?error.message:"重新生成封面失败，请稍后重试"})}finally{setCoverBusy(null)}};
   const remove=async()=>{setDeleting(true);setDeleteError("");try{await onDelete()}catch{setDeleteError("删除失败，请稍后重试");setDeleting(false)}};
   const tabs=[['overview','概览'],['drafts','分享稿'],['music','背景音乐'],['audio','配音'],['subtitles','字幕'],['covers','封面'],['videos','视频'],...(task.status==="completed"?[["details","详情"]]:[])];
@@ -372,7 +388,18 @@ function DetailPanel({task,onClose,onRetry,onDelete,onRegenerateVideo,onRegenera
           <audio controls preload="none" aria-label="背景音乐" src={`${musicUrl}?v=${task.updated_at||0}`}/>
         </div></>:musicFailed?<p className="error" role="alert">{musicStatus}</p>:<EmptyMedia text={musicStatus}/>}
       </section>}
-      {tab==="audio"&&<section className="audio-panel" aria-busy={audioRegenerating}>{task.status==="completed"&&<div className="audio-regenerate"><div><b>重新生成配音</b><p>按所选音色重新合成全部配音，并同时重新生成字幕。语速和背景音乐保持不变。视频页的「重新生成视频」会使用这里最新的配音和字幕。</p><VoiceControl label="配音音色" voices={voiceChoices} value={voice} onChange={setVoice} disabled={audioRegenerating||videoRegenerating||!!coverRegenerating}/>{(audioMessage||task.audio_error)&&<p className="audio-regenerate-error" role="alert">{audioMessage||task.audio_error}</p>}</div><button type="button" className="primary" disabled={audioRegenerating||videoRegenerating||!!coverRegenerating||!voice.trim()} onClick={regenerateAudio}>{audioRegenerating?"正在重新生成配音和字幕…":"重新生成配音"}</button></div>}<div className="audio-list">{task.audio?.length?task.audio.map((a,i)=><article className="narration-card" key={`${a.url}-${task.updated_at||0}`}><header className="narration-heading"><span aria-hidden="true">声</span><div><b>{a.voice}</b><small>分享稿 {i+1} · 语速 {a.speech_rate===0||a.speech_rate===undefined?"正常":`${a.speech_rate>0?"+":""}${a.speech_rate}%`}</small></div></header><NarrationPlayer audio={a} revision={task.updated_at||0}/></article>):<EmptyMedia text="配音尚未生成"/>}</div></section>}
+      {tab==="audio"&&<section className="audio-panel" aria-busy={audioRegenerating}>{task.status==="completed"&&<form className="audio-regenerate audio-regenerate-form" onSubmit={regenerateAudio}>
+        <div><b>重新生成配音</b><p>字幕根据原始配音重新生成。重新生成视频时使用最新的配音和字幕。</p></div>
+        <fieldset disabled={audioFormDisabled}>
+          <div className="workflow-speech-grid">
+            <VoiceControl label="配音音色" voices={voiceChoices} value={voice} onChange={setVoice} disabled={audioFormDisabled}/>
+            <SpeechRateControl value={speechRate} onChange={setSpeechRate}/>
+          </div>
+          <MusicMixControl musicLoading={musicLoading} music={music} musicId={musicId} setMusicId={setMusicId} volume={musicVolume} setVolume={setMusicVolume} fadeIn={fadeIn} setFadeIn={setFadeIn} fadeOut={fadeOut} setFadeOut={setFadeOut}/>
+        </fieldset>
+        {!audioRegenerating&&(audioMessage||task.audio_error)&&<p className="audio-regenerate-error" role="alert">{audioMessage||task.audio_error}</p>}
+        <button type="submit" className="primary" disabled={audioFormDisabled||musicLoading||!voice.trim()}>{audioRegenerating?"正在重新生成配音和字幕…":"重新生成配音"}</button>
+      </form>}<div className="audio-list">{task.audio?.length?task.audio.map((a,i)=><article className="narration-card" key={`${a.url}-${task.updated_at||0}`}><header className="narration-heading"><span aria-hidden="true">声</span><div><b>{a.voice}</b><small>分享稿 {i+1} · 语速 {a.speech_rate===0||a.speech_rate===undefined?"正常":`${a.speech_rate>0?"+":""}${a.speech_rate}%`}</small></div></header><NarrationPlayer audio={a} revision={task.updated_at||0}/></article>):<EmptyMedia text="配音尚未生成"/>}</div></section>}
       {tab==="subtitles"&&<section className="audio-list">{task.subtitles?.length?task.subtitles.map((item,i)=><article key={item.srt_url}><span>字</span><div><b>{item.voice}</b><small>分享稿 {i+1}</small><div className="subtitle-downloads"><a href={`${API}${item.srt_url}`} download>下载 SRT</a><a href={`${API}${item.txt_url}`} download>下载 TXT</a><a href={`${API}${item.json_url}`} download>下载 JSON</a></div></div></article>):<EmptyMedia text="字幕尚未生成"/>}</section>}
       {tab==="videos"&&<section className="video-panel" aria-busy={videoRegenerating}>{task.status==="completed"&&<div className="video-regenerate"><div><b>按视频设置重新生成</b><p>使用最新配音，清理字幕后同时生成横竖两版播放器视频。</p>{(videoMessage||task.video_error)&&<p className="video-regenerate-error" role="alert">{videoMessage||task.video_error}</p>}</div><button type="button" className="primary" disabled={videoRegenerating||audioRegenerating||!!coverRegenerating} onClick={regenerateVideo}>{videoRegenerating?"正在重新生成…":"重新生成视频"}</button></div>}<div className="video-grid">{task.videos?.length?task.videos.map(a=><figure key={`${a.url}-${task.updated_at||0}`}><video className={a.orientation||"portrait"} controls preload="metadata" src={`${API}${a.url}?v=${task.updated_at||0}`}/><figcaption><b>{a.voice} · 分享稿 {Math.max(0,(task.polished_drafts||[]).findIndex(d=>d.id===a.draft_id))+1} · {a.orientation==="landscape"?"横版 16:9":"竖版 9:16"}</b><a href={`${API}${a.url}`} download>下载视频</a><span>分辨率：{a.resolution||"未记录"}</span><span>视频时长：{formatVideoDuration(a.duration)}</span></figcaption></figure>):<EmptyMedia text="视频尚未生成"/>}</div></section>}
     </div>{confirmDelete&&<div className="confirm-backdrop" role="presentation" onMouseDown={e=>e.target===e.currentTarget&&!deleting&&setConfirmDelete(false)}><section className="confirm-dialog" role="alertdialog" aria-modal="true" aria-labelledby="delete-title"><span className="danger-mark">删</span><h3 id="delete-title">确定删除《{task.book_title}》？</h3><p>该作品的简介、分享稿、封面、配音和视频都会被永久删除，此操作无法撤销。</p>{deleteError&&<small>{deleteError}</small>}<div><button className="secondary" disabled={deleting} onClick={()=>setConfirmDelete(false)}>取消</button><button className="danger-button" disabled={deleting} onClick={remove}>{deleting?"正在删除…":"确认永久删除"}</button></div></section></div>}

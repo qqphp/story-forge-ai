@@ -257,7 +257,7 @@ def _validate_music(path: Path) -> None:
 
 async def download_background_music(
     url: str, output_dir: Path, workflow_id: str, log_request: Callable[..., None],
-    client_factory: Callable[..., Any],
+    client_factory: Callable[..., Any], *, filename_stem: str = "background-music",
 ) -> Path:
     source = urlsplit(url)
     log_url = source._replace(netloc=source.netloc.rsplit("@", 1)[-1], query="", fragment="").geturl()
@@ -274,7 +274,7 @@ async def download_background_music(
                     if suffix not in extensions:
                         content_type = response.headers.get("content-type", "").split(";", 1)[0].strip()
                         suffix = mimetypes.guess_extension(content_type)
-                    target = output_dir / f"background-music{suffix if suffix in extensions else '.audio'}"
+                    target = output_dir / f"{filename_stem}{suffix if suffix in extensions else '.audio'}"
                     with staged.open("wb") as output:
                         async for chunk in response.aiter_bytes():
                             output.write(chunk)

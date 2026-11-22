@@ -17,8 +17,18 @@ from backend.integrations.speech import mix_background_music, mixable_voice_form
 from backend.modules.workflows.application import BACKGROUND_MUSIC_STEP
 from backend.modules.workflows.broadcast import BroadcastWriter, DEFAULT_WRITING_GUIDANCE, WorkflowDeleted
 from backend.modules.workflows.content import demo_copy, generated_taxonomy
+from backend.modules.workflows.repository import finish_audio_regeneration
 from backend.integrations.video import probe_audio_duration, probe_video_metadata, video_encode_timeout, write_concat_manifest
 from backend.integrations.stock_video import natural_scenery_query
+
+
+def cached_background_music(item: dict[str, Any], output_dir: Path) -> Path | None:
+    filename = item.get("background_music_file")
+    if filename and Path(filename).name == filename and filename.startswith(("background-music.", "background-music-")):
+        cached = output_dir / filename
+        if cached.resolve().parent == output_dir.resolve() and cached.is_file() and cached.stat().st_size:
+            return cached
+    return None
 
 
 async def prepare_background_music(
@@ -27,11 +37,10 @@ async def prepare_background_music(
     music = item.get("background_music")
     if not music:
         return None
-    filename = item.get("background_music_file")
-    if filename and Path(filename).name == filename and filename.startswith("background-music."):
-        cached = output_dir / filename
-        if cached.resolve().parent == output_dir.resolve() and cached.is_file() and cached.stat().st_size:
-            return cached
+    cached = cached_background_music(item, output_dir)
+    if cached:
+        return cached
+    if item.get("background_music_file"):
         save(wid, payload_update={"background_music_file": None})
     path = await download_music(music["url"], output_dir, wid)
     save(wid, payload_update={"background_music_file": path.name})
@@ -237,12 +246,14 @@ _NARRATION_SUFFIXES = {".mp3", ".wav", ".ogg", ".opus", ".webm", ".pcm", ".amr",
 _SUBTITLE_SUFFIXES = {".srt", ".txt", ".json"}
 
 
-def discard_audio_regeneration_files(output_dir: Path, stamp: int) -> None:
+def discard_audio_regeneration_files(output_dir: Path, stamp: str) -> None:
     if not output_dir.is_dir():
         return
     for path in output_dir.glob(f"draft-*-voice-1-{stamp}.*"):
         path.unlink(missing_ok=True)
     for path in output_dir.glob(f"draft-*-voice-1-{stamp}-mixed.*"):
+        path.unlink(missing_ok=True)
+    for path in output_dir.glob(f"background-music-{stamp}.*"):
         path.unlink(missing_ok=True)
 
 
@@ -509,7 +520,6 @@ async def regenerate_workflow_audio(
     workflow_row: Callable[[Any], dict[str, Any]],
     get_settings: Callable[[], dict[str, Any]],
     media_dir: Callable[[str], Path],
-    save: Callable[..., None],
     is_deleting: Callable[[str], bool],
     regenerating: set[str],
     speech: Callable[..., Any],
@@ -518,8 +528,8 @@ async def regenerate_workflow_audio(
     generate_subtitles: Callable[[Path, str, str], dict[str, Path]],
     subtitle_language: Callable[[str], str],
 ) -> None:
-    """Replace narration and its subtitles with a newly selected voice."""
-    stamp = time.time_ns()
+    """Publish the new narration, music, subtitles and settings together."""
+    stamp = ""
     output_dir: Path | None = None
     succeeded = False
     try:
@@ -528,24 +538,38 @@ async def regenerate_workflow_audio(
         if not row or is_deleting(wid):
             return
         item = workflow_row(row)
-        if item.get("status") != "completed":
+        job = json.loads(row["payload"]).get("audio_regenerate_job")
+        if item.get("status") != "completed" or not item.get("audio_regenerating") or not job:
             return
-        voice = str(item.get("audio_regenerate_voice") or "").strip()
+        stamp = job["id"]
+        options = job["options"]
+        voice = options["voices"][0]
         drafts = [draft for draft in item.get("polished_drafts") or [] if str(draft.get("text") or "").strip()]
         if not voice or not drafts:
             raise RuntimeError("缺少音色或分享稿，已保留原来的配音和字幕")
         settings = get_settings()
         output_dir = media_dir(item["output_dir"])
         output_dir.mkdir(parents=False, exist_ok=True)
-        speech_rate = item.get("speech_rate", settings.get("speech_rate", 0))
-        music = await prepare_background_music(wid, item, output_dir, download_music, save)
+        speech_rate = options.setdefault("speech_rate", settings.get("speech_rate", 0))
+        for key, default in (("background_music_volume", .2), ("background_music_fade_in", 2), ("background_music_fade_out", 2)):
+            options.setdefault(key, default)
+        previous_music = cached_background_music(item, output_dir)
+        selected_music = options["background_music"]
+        current_music = item.get("background_music") or {}
+        music = None
+        if selected_music:
+            if previous_music and all(current_music.get(key) == selected_music.get(key) for key in ("id", "url")):
+                music = previous_music
+            else:
+                music = await download_music(selected_music["url"], output_dir, wid, filename_stem=f"background-music-{stamp}")
+        narration_options = {**item, **options}
         audio_items: list[dict[str, Any]] = []
         subtitle_items: list[dict[str, Any]] = []
         for index, draft in enumerate(drafts):
             if is_deleting(wid):
                 return
             base = output_dir / f"draft-{index + 1}-voice-1-{stamp}"
-            audio = await make_narration(draft, voice, speech_rate, settings, base, item, music, speech, audio_extension)
+            audio = await make_narration(draft, voice, speech_rate, settings, base, narration_options, music, speech, audio_extension)
             if is_deleting(wid):
                 return
             actual = output_dir / _media_name(audio["original_url"])
@@ -562,25 +586,25 @@ async def regenerate_workflow_audio(
                 "txt_url": f"/media/{item['output_dir']}/{subtitle_paths['.txt'].name}",
                 "json_url": f"/media/{item['output_dir']}/{subtitle_paths['.json'].name}",
             })
-        with db() as conn:
-            current = conn.execute("SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()
-        if not current or current["status"] != "completed" or is_deleting(wid):
+        if is_deleting(wid):
             return
         previous_audio = item.get("audio") or []
         previous_subtitles = item.get("subtitles") or []
-        save(wid, payload_update={
-            "audio": audio_items, "subtitles": subtitle_items, "voices": [voice],
-            "audio_regenerating": False, "audio_error": "", "audio_regenerate_voice": "",
+        succeeded = finish_audio_regeneration(db, wid, stamp, options=options, assets={
+            "audio": audio_items, "subtitles": subtitle_items,
+            "background_music_file": music.name if music else None,
         })
-        succeeded = True
-        try:
-            remove_replaced_narration(output_dir, previous_audio, previous_subtitles, audio_items, subtitle_items)
-        except OSError:
-            return
+        if succeeded:
+            try:
+                if previous_music and previous_music != music:
+                    previous_music.unlink(missing_ok=True)
+                remove_replaced_narration(output_dir, previous_audio, previous_subtitles, audio_items, subtitle_items)
+            except OSError:
+                pass
     except Exception as exc:
-        if not is_deleting(wid):
-            save(wid, payload_update={"audio_regenerating": False, "audio_error": str(exc)[:500], "audio_regenerate_voice": ""})
+        if stamp and not is_deleting(wid):
+            finish_audio_regeneration(db, wid, stamp, error=str(exc)[:500] or "重新生成配音失败，请稍后重试")
     finally:
         regenerating.discard(wid)
-        if output_dir is not None and not succeeded:
+        if output_dir is not None and stamp and not succeeded:
             discard_audio_regeneration_files(output_dir, stamp)

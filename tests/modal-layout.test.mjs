@@ -116,10 +116,11 @@ test("cover ratios are selected as prompts and generated images expose their met
 test("completed works can regenerate narration and videos use that narration", () => {
   assert.match(page, /\/regenerate-audio/);
   assert.match(page, /重新生成配音/);
-  assert.match(page, /并同时重新生成字幕/);
+  assert.match(page, /字幕根据原始配音重新生成/);
   assert.match(page, /使用最新配音/);
   assert.match(page, /<VoiceControl label="配音音色" voices=\{voiceChoices\}/);
-  assert.match(page, /disabled=\{audioRegenerating\|\|videoRegenerating\|\|!!coverRegenerating\|\|!voice\.trim\(\)\}/);
+  assert.match(page, /<fieldset disabled=\{audioFormDisabled\}>/);
+  assert.match(page, /disabled=\{audioFormDisabled\|\|musicLoading\|\|!voice\.trim\(\)\}/);
   assert.match(page, /disabled=\{videoRegenerating\|\|audioRegenerating\|\|!!coverRegenerating\}/);
 });
 

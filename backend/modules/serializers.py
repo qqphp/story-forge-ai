@@ -13,6 +13,7 @@ def prompt_template_row(row: sqlite3.Row) -> dict[str, Any]:
 
 def workflow_row(row: sqlite3.Row) -> dict[str, Any]:
     payload = json.loads(row["payload"])
+    payload.pop("audio_regenerate_job", None)
     return {
         "id": row["id"], "book_title": row["book_title"], "author": row["author"],
         "edition": row["edition"], "status": row["status"], "step": row["step"],

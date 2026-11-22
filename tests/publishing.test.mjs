@@ -14,7 +14,7 @@ test("TurboPush exports one exact path with escaped metadata and old-title fallb
   assert.equal(JSON.parse(turboPushJson({...task,video_title:''},'x')).title,'《有"引号"的书》');
   assert.equal(JSON.parse(turboPushJson({book_title:'《流浪地球》'},'x')).title,'《流浪地球》');
   const html=renderToStaticMarkup(createElement(WorkflowDetails,{task}));
-  assert.match(html,/创建参数/);assert.match(html,/历史保存值/);assert.match(html,/文件缺失或路径无效/);assert.match(html,/disabled=""/);
+  assert.match(html,/作品参数/);assert.match(html,/当前保存值/);assert.match(html,/文件缺失或路径无效/);assert.match(html,/disabled=""/);
   const snapshot=renderToStaticMarkup(createElement(WorkflowDetails,{task:{...task,voices:['new'],creation_params:{voices:['original']}}}));
   assert.match(snapshot,/original/);assert.doesNotMatch(snapshot,/历史保存值/);
  } finally {await server.close()}
