@@ -28,7 +28,10 @@ from backend.modules.media.storage import (
 from backend.modules.prompts.singletons import SingletonPromptUpdate, list_singletons, update_singleton
 from backend.modules.media.storage import with_video_paths
 from backend.modules.prompts.service import create_template, delete_template, list_templates, update_template
-from backend.modules.media.music import create_music, delete_music, list_music, update_music, set_default_music
+from backend.modules.media.music import (
+    MUSIC_FILE_PREFIX, copy_local_music, create_music, delete_music, list_music,
+    local_music_path, set_default_music, update_music, upload_music,
+)
 from backend.integrations.subtitle_burn import subtitle_fonts
 from backend.integrations.subtitle_preview import render_preview
 from backend.modules.request_logs.service import clear_logs, list_logs, record_log
@@ -62,6 +65,7 @@ load_dotenv(ROOT / ".env", override=False)
 DATA = ROOT / "data"
 MEDIA = DATA / "media"
 VOICE_SAMPLES = DATA / "voice_samples"
+BACKGROUND_MUSIC = DATA / "background_music"
 VOICE_TRANSLATIONS_PATH = DATA / "voice_sample_translations.json"
 DB_PATH = DATA / "storyforge.db"
 DATA.mkdir(exist_ok=True)
@@ -201,6 +205,8 @@ async def speech(text: str, voice: str, rate: int, settings: dict[str, Any], out
 
 
 async def fetch_workflow_music(url: str, output_dir: Path, wid: str, *, filename_stem: str = "background-music") -> Path:
+    if url.startswith(MUSIC_FILE_PREFIX):
+        return await asyncio.to_thread(copy_local_music, BACKGROUND_MUSIC, url, output_dir, filename_stem)
     return await download_background_music(url, output_dir, wid, log_request, httpx.AsyncClient, filename_stem=filename_stem)
 
 
@@ -420,6 +426,27 @@ def background_music_list(q: str = "", page: int = Query(1, ge=1), page_size: in
 @app.post("/api/background-music", status_code=201)
 def background_music_create(value: BackgroundMusicCreate):
     return create_music(db, value)
+
+
+@app.post("/api/background-music/upload", status_code=201)
+async def background_music_upload(
+    request: Request, name: str = Query(min_length=1, max_length=120),
+    filename: str = Query(min_length=1, max_length=255), category: str = Query(default="", max_length=80),
+):
+    return await upload_music(db, BACKGROUND_MUSIC, request, name, category, filename)
+
+
+@app.put("/api/background-music/{music_id}/upload")
+async def background_music_replace(
+    music_id: str, request: Request, name: str = Query(min_length=1, max_length=120),
+    filename: str = Query(min_length=1, max_length=255), category: str = Query(default="", max_length=80),
+):
+    return await upload_music(db, BACKGROUND_MUSIC, request, name, category, filename, music_id)
+
+
+@app.get("/api/background-music/files/{filename}")
+def background_music_file(filename: str):
+    return FileResponse(local_music_path(BACKGROUND_MUSIC, filename))
 
 
 @app.put("/api/background-music/{music_id}/default")

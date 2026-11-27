@@ -80,7 +80,7 @@ test("background music supports HTTPS entry search and pagination", () => {
   assert.match(page, /<Pagination page=\{musicPage\}/);
   assert.match(page, /method:editingMusicId\?"PUT":"POST"/);
   assert.match(page, /<button onClick=\{\(\)=>setPlayingMusic\(item\)\}>试听<\/button>/);
-  assert.match(page, /<button onClick=\{\(\)=>editMusic\(item\)\}>编辑<\/button>/);
+  assert.match(page, /<button disabled=\{musicSaving\} onClick=\{\(\)=>editMusic\(item\)\}>编辑<\/button>/);
   assert.match(page, /className="music-player"/);
   assert.match(page, /<audio key=\{playingMusic\?\.id/);
   assert.match(css, /\.music-list\{min-height:0\}/);

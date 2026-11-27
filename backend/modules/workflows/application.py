@@ -41,9 +41,9 @@ def create_workflow(
             f"SELECT id,name,text,image_sizes FROM prompt_templates WHERE kind='cover' AND id IN ({','.join('?' for _ in cover_ids)})" if cover_ids else
             "SELECT id,name,text,image_sizes FROM prompt_templates WHERE kind='cover' ORDER BY created_at LIMIT 1", cover_ids
         ).fetchall()
-        music_row = conn.execute("SELECT id,name,url,category FROM background_music WHERE id=?", (options.background_music_id,)).fetchone() if options.background_music_id else None
+        music_row = conn.execute("SELECT id,name,url,category,source_type,original_filename FROM background_music WHERE id=?", (options.background_music_id,)).fetchone() if options.background_music_id else None
         if "background_music_id" not in options.model_fields_set:
-            music_row = conn.execute("SELECT id,name,url,category FROM background_music WHERE is_default=1").fetchone()
+            music_row = conn.execute("SELECT id,name,url,category,source_type,original_filename FROM background_music WHERE is_default=1").fetchone()
         if options.background_music_id and not music_row:
             raise HTTPException(422, "选择的背景音乐不存在")
     output_dir, _ = create_media_dir()
@@ -104,9 +104,9 @@ def queue_retry(
             raise HTTPException(409, "作品正在制作，请等待当前任务完成")
         music = payload.get("background_music")
         if row["status"] == "failed" and row["step"] == BACKGROUND_MUSIC_STEP and music:
-            current = conn.execute("SELECT url FROM background_music WHERE id=?", (music.get("id"),)).fetchone()
+            current = conn.execute("SELECT url,source_type,original_filename FROM background_music WHERE id=?", (music.get("id"),)).fetchone()
             if current and current["url"] != music.get("url"):
-                payload["background_music"] = {**music, "url": current["url"]}
+                payload["background_music"] = {**music, **dict(current)}
                 payload.pop("background_music_file", None)
         payload.update(error="", video_regenerating=False, video_error="", audio_regenerating=False, audio_error="",
                        cover_regenerating=None, cover_error=None)
@@ -167,7 +167,7 @@ def queue_audio_regeneration(
             if music_id is None:
                 music = None
             else:
-                row = conn.execute("SELECT id,name,url,category FROM background_music WHERE id=?", (music_id,)).fetchone()
+                row = conn.execute("SELECT id,name,url,category,source_type,original_filename FROM background_music WHERE id=?", (music_id,)).fetchone()
                 if row:
                     music = dict(row)
                 elif not music or music.get("id") != music_id:

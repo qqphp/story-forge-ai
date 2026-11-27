@@ -58,6 +58,10 @@ def initialize_schema(db: Callable[[], ContextManager[sqlite3.Connection]]) -> N
         conn.execute("CREATE TABLE IF NOT EXISTS singleton_prompts (kind TEXT PRIMARY KEY CHECK(kind IN ('book_description','video_title')), text TEXT NOT NULL)")
         conn.executemany("INSERT OR IGNORE INTO singleton_prompts(kind,text) VALUES(?,?)", DEFAULT_SINGLETONS.items())
         music_columns = {column["name"] for column in conn.execute("PRAGMA table_info(background_music)")}
+        if "source_type" not in music_columns:
+            conn.execute("ALTER TABLE background_music ADD COLUMN source_type TEXT NOT NULL DEFAULT 'https'")
+        if "original_filename" not in music_columns:
+            conn.execute("ALTER TABLE background_music ADD COLUMN original_filename TEXT NOT NULL DEFAULT ''")
         if "is_default" not in music_columns:
             conn.execute("ALTER TABLE background_music ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0,1))")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_music_single_default ON background_music(is_default) WHERE is_default=1")

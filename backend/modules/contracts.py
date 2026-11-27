@@ -207,12 +207,15 @@ class BackgroundMusicCreate(BaseModel):
     name: str = Field(min_length=1, max_length=120)
     url: str = Field(min_length=1, max_length=2000)
     category: str = Field(default="", max_length=80)
+    source_type: Literal["https", "local"] = "https"
 
     @field_validator("url")
     @classmethod
     def require_https(cls, value: str) -> str:
         value = value.strip()
         parsed = urlparse(value)
+        if value.startswith("/api/background-music/files/"):
+            return value
         if parsed.scheme.lower() != "https" or not parsed.netloc:
             raise ValueError("背景音乐链接必须使用 https")
         return value

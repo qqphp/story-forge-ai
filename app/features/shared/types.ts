@@ -58,7 +58,7 @@ export type VoiceItem = {
   scenarios: string[];
   personalities: string[];
 };
-export type BackgroundMusic = { id: string; name: string; url: string; category: string; created_at: number; is_default: boolean };
+export type BackgroundMusic = { id: string; name: string; url: string; category: string; created_at: number; is_default: boolean; source_type?: "https" | "local"; original_filename?: string };
 export type SubtitleStyle = {
   font_id: string;
   font_size: number; text_color: string; bold: boolean; mode: "box" | "outline";
