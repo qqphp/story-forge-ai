@@ -7,6 +7,7 @@ from contextlib import AbstractContextManager
 from typing import Any
 
 from backend.modules.contracts import SettingsPayload, SubtitleStyle
+from backend.integrations.speech import effective_speech_rate
 
 
 def _speech_base_from_region(region: str, default: str) -> str:
@@ -73,6 +74,10 @@ def to_public(settings: dict[str, Any]) -> dict[str, Any]:
 
 def save_settings(db: Callable[[], AbstractContextManager[Any]], current: dict[str, Any], value: SettingsPayload) -> dict[str, Any]:
     incoming = value.model_dump()
+    incoming["speech_rate"] = effective_speech_rate(next(iter(incoming["voices"]), ""), incoming["speech_rate"])
+    for field in ("speech_role", "voice_filters"):
+        if field not in value.model_fields_set:
+            incoming[field] = current.get(field, incoming[field])
     incoming["_player_template_version"] = 1
     for key, default in (("background_overlay_enabled", True), ("background_overlay_opacity", 0.25), ("background_blur_enabled", False), ("background_blur_strength", 20)):
         if key not in value.model_fields_set:

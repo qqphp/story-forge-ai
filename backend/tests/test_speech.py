@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-from backend.integrations.speech import build_ssml, mix_background_music, speech_api_url, split_narration, synthesize
+from backend.integrations.speech import build_ssml, mix_background_music, speech_api_url, split_narration, synthesize, narration_segments
 from backend.integrations.video import probe_audio_duration
 
 
@@ -30,6 +30,25 @@ def pcm(seconds, sample=0):
 
 
 class SpeechApiAddressTests(unittest.TestCase):
+    def test_natural_default_and_hd_omit_prosody_and_keep_semantic_paragraphs(self):
+        for voice, rate in (("zh-CN-XiaoxiaoNeural", 0), ("zh-CN-Xiaoxiao:DragonHDFlashLatestNeural", -20)):
+            root = ET.fromstring(chinese_ssml("这是一句\n连续的话。\n\nHello\nworld & friends。", voice, rate))
+            self.assertIsNone(root.find(f".//{SSML}prosody"))
+            self.assertEqual([p.text for p in root.iter(f"{SSML}p")], ["这是一句连续的话。", "Hello world & friends。"])
+        self.assertEqual(ET.fromstring(chinese_ssml("保留 原有空格。", "zh-CN-XiaoxiaoNeural", 0)).find(f".//{SSML}p").text, "保留 原有空格。")
+
+    def test_duration_budget_keeps_medium_program_whole_and_splits_long_program(self):
+        medium = "这一段是完整的阅读分享。\n\n" * 90
+        hd = "zh-CN-Xiaoxiao:DragonHDFlashLatestNeural"
+        self.assertEqual(narration_segments(medium, hd, -20), [medium])
+        self.assertEqual(narration_segments(medium, hd, -20), narration_segments(medium, hd, 0))
+        long = medium * 4
+        segments = narration_segments(long, hd, 0)
+        self.assertGreater(len(segments), 1)
+        self.assertEqual("".join(segments), long)
+        self.assertTrue(all(segment.endswith("\n\n") for segment in segments))
+        self.assertGreater(len(narration_segments(medium, "zh-CN-XiaoxiaoNeural", -50)), 1)
+
     def test_synthesis_and_voice_list_append_paths_to_configured_base(self):
         base = "https://speech.example/custom/"
         self.assertEqual(speech_api_url(base, "/cognitiveservices/v1"), "https://speech.example/custom/cognitiveservices/v1")
@@ -51,6 +70,63 @@ class SpeechApiAddressTests(unittest.TestCase):
 
 
 class LongNarrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_role_is_applied_to_every_duration_segment(self):
+        calls = []
+        voice = "zh-CN-XiaomoNeural"
+
+        def respond(request):
+            if request.method == "GET":
+                return httpx.Response(200, json=[{"ShortName": voice, "StyleList": ["calm"], "RolePlayList": ["YoungAdultFemale"]}])
+            root = ET.fromstring(request.content)
+            expressions = root.findall(".//{https://www.w3.org/2001/mstts}express-as")
+            self.assertTrue(expressions)
+            self.assertTrue(all(node.attrib == {"style": "calm", "role": "YoungAdultFemale"} for node in expressions))
+            calls.append("".join(node.text for node in expressions))
+            return httpx.Response(200, content=pcm(1))
+
+        def builder(text, voice, rate, **options):
+            return build_ssml(text, voice, rate, lambda _: "zh-CN", **options)
+
+        text = "阅读的意义，在于理解生活。\n\n" * 220
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "roles.wav"
+            await synthesize(text, voice, 0, {"azure_speech_key": "test", "voice_format": "riff-24khz-16bit-mono-pcm", "speech_style": "calm", "speech_role": "YoungAdultFemale"},
+                             output, builder, Mock(), Mock(), lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(respond), **kwargs))
+            self.assertGreater(len(calls), 1)
+            self.assertEqual("".join(calls), text.replace("\n", ""))
+
+    async def test_style_is_validated_and_written_into_each_paragraph(self):
+        calls, logs = [], []
+        voice = "zh-CN-Xiaoxiao:DragonHDFlashLatestNeural"
+
+        def respond(request):
+            calls.append(request)
+            if request.method == "GET":
+                return httpx.Response(200, json=[{"ShortName": voice, "StyleList": ["chat"]}])
+            root = ET.fromstring(request.content)
+            self.assertIsNone(root.find(f".//{SSML}prosody"))
+            styles = root.findall(".//{https://www.w3.org/2001/mstts}express-as")
+            self.assertEqual([item.attrib["style"] for item in styles], ["chat", "chat"])
+            return httpx.Response(200, content=pcm(1))
+
+        def builder(text, voice, rate, *, style=""):
+            return build_ssml(text, voice, rate, lambda _: "zh-CN", style=style)
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "styled.wav"
+            settings = {"azure_speech_key": "test", "voice_format": "riff-24khz-16bit-mono-pcm", "speech_style": "chat"}
+            factory = lambda **kwargs: httpx.AsyncClient(transport=httpx.MockTransport(respond), **kwargs)
+            await synthesize("第一段。\n\n第二段。", voice, -20, settings, output, builder, Mock(), lambda *args: logs.append(args), factory)
+            self.assertEqual([request.method for request in calls], ["GET", "POST"])
+            self.assertEqual((logs[0][2]["rate"], logs[0][2]["requested_rate"], logs[0][2]["style"]), (0, -20, "chat"))
+            original = output.read_bytes()
+            calls.clear()
+            settings["speech_style"] = "unsupported"
+            with self.assertRaisesRegex(ValueError, "不支持风格"):
+                await synthesize("第一段。", voice, 0, settings, output, builder, Mock(), Mock(), factory)
+            self.assertEqual([request.method for request in calls], ["GET"])
+            self.assertEqual(output.read_bytes(), original)
+
     async def run_speech(self, text, output, on_request, fmt, rate=-5):
         return await synthesize(text, "zh-CN-XiaoxiaoNeural", rate, {"azure_speech_key": "test", "voice_format": fmt},
                                 output, chinese_ssml, Mock(), Mock(),
@@ -88,7 +164,7 @@ class LongNarrationTests(unittest.IsolatedAsyncioTestCase):
             output = Path(temporary) / "episode.wav"
             output.write_bytes(b"previous")
             with self.assertRaises(httpx.HTTPStatusError):
-                await self.run_speech("读" * 1500, output, respond, "riff-24khz-16bit-mono-pcm")
+                await self.run_speech("读" * 3000, output, respond, "riff-24khz-16bit-mono-pcm")
             self.assertEqual(output.read_bytes(), b"previous")
             self.assertEqual(list(output.parent.iterdir()), [output])
 
@@ -102,7 +178,7 @@ class LongNarrationTests(unittest.IsolatedAsyncioTestCase):
             calls.append(request)
             return httpx.Response(200, content=pcm(2))
 
-        for text, segments in (("短稿", 1), ("读" * 1500, 2)):
+        for text, segments in (("短稿", 1), ("读" * 1200, 1), ("读" * 3000, 2)):
             with self.subTest(segments=segments), tempfile.TemporaryDirectory() as temporary:
                 calls.clear()
                 root = Path(temporary)

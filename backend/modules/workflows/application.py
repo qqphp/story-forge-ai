@@ -13,6 +13,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from backend.integrations.speech import effective_speech_rate
 from backend.modules.contracts import AudioRegenerateRequest, BookCreate, WorkflowOptions
 from backend.modules.workflows.broadcast import DEFAULT_WRITING_ID
 
@@ -50,7 +51,8 @@ def create_workflow(
     payload = {"output_dir": output_dir, "local_cover": options.local_cover,
                "writing_prompts": [{**dict(row), "enabled": True} for row in writing_rows],
                "cover_prompts": [{"id": r["id"], "name": r["name"], "text": r["text"], "image_sizes": json.loads(r["image_sizes"]), "enabled": True} for r in cover_rows],
-               "voices": [options.voice], "speech_rate": options.speech_rate,
+               "voices": [options.voice], "speech_rate": effective_speech_rate(options.voice, options.speech_rate),
+               "speech_style": options.speech_style, "speech_role": options.speech_role,
                "background_music": dict(music_row) if music_row else None,
                "background_music_volume": options.background_music_volume,
                "background_music_fade_in": options.background_music_fade_in,
@@ -59,7 +61,7 @@ def create_workflow(
     payload["singleton_prompts"] = singleton_prompts
     payload["video_title"] = ""
     payload["creation_params"] = {**book.model_dump(), **{key: payload[key] for key in (
-        "local_cover", "writing_prompts", "cover_prompts", "voices", "speech_rate", "background_music",
+        "local_cover", "writing_prompts", "cover_prompts", "voices", "speech_rate", "speech_style", "speech_role", "background_music",
         "background_music_volume", "background_music_fade_in", "background_music_fade_out")}}
     with db() as conn:
         conn.execute("INSERT INTO workflows VALUES(?,?,?,?,?,?,?,?,?,?)",
@@ -172,7 +174,7 @@ def queue_audio_regeneration(
                     music = dict(row)
                 elif not music or music.get("id") != music_id:
                     raise HTTPException(422, "选择的背景音乐不存在")
-        options = {key: payload[key] for key in ("speech_rate", "background_music_volume",
+        options = {key: payload[key] for key in ("speech_rate", "speech_style", "speech_role", "background_music_volume",
                    "background_music_fade_in", "background_music_fade_out") if key in payload}
         if "speech_rate" not in options:
             for audio in payload.get("audio") or []:
@@ -180,7 +182,12 @@ def queue_audio_regeneration(
                     options["speech_rate"] = audio["speech_rate"]
                     break
         voice = values.pop("voice")
+        if voice != (payload.get("voices") or [None])[0] and "speech_style" not in values:
+            options["speech_style"] = ""
+        if (voice != (payload.get("voices") or [None])[0] or values.get("speech_style") == "") and "speech_role" not in values:
+            options["speech_role"] = ""
         options.update(values, voices=[voice], background_music=music)
+        options["speech_rate"] = effective_speech_rate(voice, options.get("speech_rate", 0))
         payload.update(audio_regenerating=True, audio_error="",
                        audio_regenerate_job={"id": uuid.uuid4().hex, "options": options})
     regenerating.add(wid)

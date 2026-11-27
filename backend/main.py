@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import os
+import tempfile
 from contextlib import asynccontextmanager, contextmanager
 from pathlib import Path
 from typing import Any
@@ -16,7 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from dotenv import load_dotenv
 from backend.modules.contracts import (
     AudioRegenerateRequest, BackgroundMusicCreate, BatchWorkflowCreate, BookCreate, CoverRegenerateRequest,
-    PromptTemplateCreate, PromptTemplateUpdate, WorkflowCreate, WorkflowOptions, MusicDefaultRequest, SubtitlePreview,
+    PromptTemplateCreate, PromptTemplateUpdate, WorkflowCreate, WorkflowOptions, MusicDefaultRequest, SubtitlePreview, SpeechConnectionDraft, SpeechPreviewRequest,
 )
 from backend.modules.serializers import workflow_row
 from backend.core.database import connection, initialize_schema
@@ -41,6 +42,8 @@ from backend.integrations.cover import generate_cover as generate_external_cover
 from backend.integrations.firecrawl import search_book as search_book_sources
 from backend.integrations.speech import (
     download_background_music,
+    effective_speech_rate,
+    mixable_voice_format,
     audio_extension as speech_audio_extension,
     build_ssml,
     make_demo_wav as make_demo_audio,
@@ -101,6 +104,9 @@ DEFAULT_SETTINGS = {
     "voice_format": "audio-24khz-48kbitrate-mono-mp3",
     "voices": ["zh-CN-XiaoxiaoNeural"],
     "speech_rate": 0,
+    "speech_style": "",
+    "speech_role": "",
+    "voice_filters": {"language": "", "locale": "", "scenario": "", "personality": ""},
     "video_orientation": "portrait",
     "burn_subtitles": True,
     "video_generation_method": "local",
@@ -195,8 +201,8 @@ def make_demo_wav(path: Path, seconds: float = 3.0) -> None:
     make_demo_audio(path, seconds)
 
 
-def speech_ssml(text: str, voice: str, rate: int) -> str:
-    return build_ssml(text, voice, rate, voice_locale)
+def speech_ssml(text: str, voice: str, rate: int, *, style: str = "", role: str = "") -> str:
+    return build_ssml(text, voice, rate, voice_locale, style=style, role=role)
 
 
 async def speech(text: str, voice: str, rate: int, settings: dict[str, Any], output: Path) -> Path | None:
@@ -332,6 +338,57 @@ async def voices():
     return {"voices": [item["short_name"] for item in items], "items": items, "demo": demo}
 
 
+def speech_draft_settings(value: SpeechConnectionDraft) -> dict[str, Any]:
+    settings = dict(get_settings())
+    if value.azure_speech_base is not None:
+        settings["azure_speech_base"] = value.azure_speech_base
+    if value.azure_speech_key is not None and value.azure_speech_key != "••••••••":
+        settings["azure_speech_key"] = value.azure_speech_key.strip()
+    if not settings.get("azure_speech_key"):
+        raise HTTPException(503, "请填写微软语音服务密钥")
+    return settings
+
+
+def speech_provider_error(exc: Exception) -> HTTPException:
+    if isinstance(exc, httpx.HTTPStatusError):
+        if exc.response.status_code in (401, 403):
+            return HTTPException(502, "语音服务鉴权失败，请检查 API 地址与密钥")
+        return HTTPException(502, f"语音服务返回 HTTP {exc.response.status_code}，请检查参数后重试")
+    return HTTPException(502, "无法完成语音请求，请检查网络与语音服务地址后重试")
+
+
+@app.post("/api/voices")
+async def voices_with_draft(value: SpeechConnectionDraft):
+    settings = speech_draft_settings(value)
+    try:
+        items, demo = await fetch_voice_items(settings)
+    except httpx.HTTPError as exc:
+        raise speech_provider_error(exc) from None
+    return {"voices": [item["short_name"] for item in items], "items": items, "demo": demo}
+
+
+@app.post("/api/speech/preview")
+async def speech_preview(value: SpeechPreviewRequest):
+    settings = speech_draft_settings(value)
+    settings.update(speech_style=value.speech_style, speech_role=value.speech_role,
+                    voice_format=mixable_voice_format(value.voice_format))
+    VOICE_SAMPLES.mkdir(parents=True, exist_ok=True)
+    try:
+        with tempfile.TemporaryDirectory(prefix="preview-", dir=VOICE_SAMPLES) as directory:
+            output = Path(directory) / ("sample" + speech_audio_extension(settings["voice_format"]))
+            actual = await speech(value.text, value.voice, value.speech_rate, settings, output)
+            if actual is None or not actual.is_file() or not actual.stat().st_size:
+                raise HTTPException(502, "语音服务没有生成可播放的试听音频")
+            types = {".mp3": "audio/mpeg", ".wav": "audio/wav", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".webm": "audio/webm"}
+            return Response(actual.read_bytes(), media_type=types.get(actual.suffix, "audio/wav"), headers={"Cache-Control": "no-store"})
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    except httpx.HTTPError as exc:
+        raise speech_provider_error(exc) from None
+    except (OSError, RuntimeError):
+        raise HTTPException(502, "试听音频生成失败，请检查语音参数与本地音频工具后重试") from None
+
+
 def voice_locale(voice: str) -> str:
     parts = voice.split("-")
     return "-".join(parts[:2]) if len(parts) >= 2 else "zh-CN"
@@ -366,7 +423,7 @@ async def localized_voice_sample_text(locale: str, settings: dict[str, Any]) -> 
 
 
 def voice_sample_path(voice: str, speech_rate: int = 0, sample_text: str = VOICE_SAMPLE_TEXT) -> Path:
-    cache_key = f"{voice}|{speech_rate}|{sample_text}"
+    cache_key = f"natural-v1|{voice}|{effective_speech_rate(voice, speech_rate)}|{sample_text}"
     digest = hashlib.sha256(cache_key.encode("utf-8")).hexdigest()[:20]
     return VOICE_SAMPLES / f"{digest}.mp3"
 
@@ -377,7 +434,7 @@ async def ensure_voice_sample(voice: str, settings: dict[str, Any], locale: str 
     target = voice_sample_path(voice, speech_rate, sample_text)
     if target.exists() and target.stat().st_size > 0:
         return target
-    preview_settings = {**settings, "voice_format": "audio-24khz-96kbitrate-mono-mp3"}
+    preview_settings = {**settings, "voice_format": "audio-24khz-96kbitrate-mono-mp3", "speech_style": "", "speech_role": ""}
     if not await speech(sample_text, voice, speech_rate, preview_settings, target):
         raise HTTPException(503, "请先配置微软语音服务密钥")
     return target

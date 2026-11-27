@@ -22,6 +22,7 @@ export function WorkflowDetails({task}:{task:Workflow}) {
     ["书籍名称",value(params.book_title)],["作者",value(params.author)],["版本",value(params.edition)],
     ["本地生成封面",params.local_cover===undefined?"未记录":params.local_cover?"已启用":"未启用"],
     ["配音音色",params.voices?.join("、")||"未记录"],["语速",params.speech_rate===undefined?"未记录":`${params.speech_rate>0?"+":""}${params.speech_rate}%`],
+    ["说话风格",params.speech_style||"自动"],["角色",params.speech_role||"不指定"],
     ["背景音乐",params.background_music===undefined?"未记录":params.background_music?.name||"不使用"],
     ["音乐音量",value(params.background_music_volume)],["淡入时间",params.background_music_fade_in===undefined?"未记录":`${params.background_music_fade_in} 秒`],
     ["淡出时间",params.background_music_fade_out===undefined?"未记录":`${params.background_music_fade_out} 秒`],

@@ -21,6 +21,8 @@ class WorkflowOptions(BaseModel):
     cover_prompt_ids: list[str] = Field(default_factory=list)
     voice: str = Field(default="zh-CN-XiaoxiaoNeural", min_length=1, max_length=120)
     speech_rate: int = Field(default=0, ge=-50, le=100)
+    speech_style: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
+    speech_role: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
     background_music_id: str | None = Field(default=None, max_length=40)
     background_music_volume: float = Field(default=.2, ge=0, le=1)
     background_music_fade_in: float = Field(default=2, ge=0, le=10)
@@ -45,6 +47,8 @@ class WorkflowCreate(WorkflowOptions, BookCreate):
 class AudioRegenerateRequest(BaseModel):
     voice: str = Field(min_length=1, max_length=120)
     speech_rate: int = Field(default=0, ge=-50, le=100)
+    speech_style: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
+    speech_role: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
     background_music_id: str | None = Field(default=None, max_length=40)
     background_music_volume: float = Field(default=.2, ge=0, le=1)
     background_music_fade_in: float = Field(default=2, ge=0, le=10)
@@ -164,6 +168,43 @@ class MusicDefaultRequest(BaseModel):
     is_default: bool
 
 
+class VoiceFilters(BaseModel):
+    language: str = Field(default="", max_length=120)
+    locale: str = Field(default="", max_length=120)
+    scenario: str = Field(default="", max_length=120)
+    personality: str = Field(default="", max_length=120)
+
+
+class SpeechConnectionDraft(BaseModel):
+    azure_speech_base: str | None = Field(default=None, max_length=2000)
+    azure_speech_key: str | None = Field(default=None, max_length=2000)
+
+    @field_validator("azure_speech_base")
+    @classmethod
+    def validate_base(cls, value: str | None) -> str | None:
+        if value is None:
+            return value
+        value = value.strip().rstrip("/")
+        parsed = urlparse(value)
+        if parsed.scheme not in ("http", "https") or not parsed.netloc or parsed.query or parsed.fragment or parsed.username or parsed.password:
+            raise ValueError("请填写完整的语音 API 根地址，不包含密钥或查询参数")
+        return value
+
+
+class SpeechPreviewRequest(SpeechConnectionDraft):
+    text: str = Field(min_length=1, max_length=1000)
+    voice: str = Field(min_length=1, max_length=120, pattern=r"^[^/\\]+$")
+    speech_rate: int = Field(default=0, ge=-50, le=100)
+    speech_style: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
+    speech_role: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
+    voice_format: str = Field(default="audio-24khz-96kbitrate-mono-mp3", max_length=120)
+
+    @field_validator("text", mode="before")
+    @classmethod
+    def trim_text(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
 class SettingsPayload(BaseModel):
     background_blur_enabled: bool = False
     background_blur_strength: float = Field(default=20, ge=0, le=100)
@@ -181,8 +222,11 @@ class SettingsPayload(BaseModel):
     azure_speech_key: str = ""
     azure_speech_base: str = "https://eastus.tts.speech.microsoft.com"
     voice_format: str = "audio-24khz-48kbitrate-mono-mp3"
+    voice_filters: VoiceFilters = Field(default_factory=VoiceFilters)
     voices: list[str] = ["zh-CN-XiaoxiaoNeural"]
     speech_rate: int = Field(default=0, ge=-50, le=100)
+    speech_style: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
+    speech_role: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
     video_orientation: str = Field(default="portrait", pattern="^(landscape|portrait)$")
     burn_subtitles: bool = True
     subtitle_style: SubtitleStyle = Field(default_factory=SubtitleStyle)

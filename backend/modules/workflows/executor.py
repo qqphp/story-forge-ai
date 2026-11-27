@@ -13,7 +13,7 @@ from typing import Any
 
 from backend.modules.contracts import DEFAULT_IMAGE_SIZES
 from backend.integrations.local_covers import generate_local_covers
-from backend.integrations.speech import mix_background_music, mixable_voice_format
+from backend.integrations.speech import effective_speech_rate, mix_background_music, mixable_voice_format
 from backend.modules.workflows.application import BACKGROUND_MUSIC_STEP
 from backend.modules.workflows.broadcast import BroadcastWriter, DEFAULT_WRITING_GUIDANCE, WorkflowDeleted
 from backend.modules.workflows.content import demo_copy, generated_taxonomy
@@ -51,6 +51,8 @@ async def make_narration(
     draft: dict[str, Any], voice: str, speech_rate: int, settings: dict[str, Any], base: Path,
     item: dict[str, Any], music: Path | None, speech: Callable[..., Any], audio_extension: Callable[[str], str],
 ) -> dict[str, Any]:
+    speech_rate = effective_speech_rate(voice, speech_rate)
+    settings = {**settings, "speech_style": item.get("speech_style", ""), "speech_role": item.get("speech_role", "")}
     fmt = settings.get("voice_format", "audio-24khz-48kbitrate-mono-mp3")
     if music is not None:
         fmt = mixable_voice_format(fmt)
@@ -70,6 +72,7 @@ async def make_narration(
         )
     prefix = f"/media/{item['output_dir']}/"
     return {"draft_id": draft["id"], "voice": voice, "speech_rate": speech_rate,
+            "speech_style": item.get("speech_style", ""), "speech_role": item.get("speech_role", ""),
             "url": prefix + final.name, "original_url": prefix + original.name,
             "provider": "azure" if real_audio else "demo"}
 

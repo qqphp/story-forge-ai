@@ -21,7 +21,8 @@ import httpx
 from backend.integrations.video import probe_audio_duration
 
 
-MAX_SEGMENT_CHARS = 1200
+MAX_SEGMENT_CHARS = 6000
+TARGET_SEGMENT_SECONDS = 420
 VERIFY_DURATION_AFTER_CHARS = 350
 NEAR_AZURE_LIMIT_SECONDS = 570
 PARAGRAPH_END = re.compile(r"\r?\n(?:[ \t]*\r?\n)+")
@@ -33,6 +34,26 @@ def _safe_rate(rate: int) -> int:
     return max(-50, min(100, int(rate)))
 
 
+def supports_ssml_rate(voice: str) -> bool:
+    # Dragon HD/Omni do not support prosody; Flash uses the same conservative policy.
+    return ":dragon" not in voice.lower()
+
+
+def effective_speech_rate(voice: str, rate: int) -> int:
+    return _safe_rate(rate) if supports_ssml_rate(voice) else 0
+
+
+def narration_segments(text: str, voice: str, rate: int) -> list[str]:
+    """Budget seven minutes conservatively; retain the ten-minute truncation guard."""
+    cjk = len(re.findall(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", text))
+    remaining = re.sub(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", " ", text)
+    words = len(re.findall(r"[^\W_]+(?:['’-][^\W_]+)*", remaining))
+    punctuation = len(re.findall(r"[。！？!?，,；;：:]", text))
+    seconds = (cjk * .25 + words * .5 + punctuation * .15) / (1 + effective_speech_rate(voice, rate) / 100)
+    limit = min(MAX_SEGMENT_CHARS, max(1, int(len(text) * TARGET_SEGMENT_SECONDS / max(1, seconds))))
+    return [part for part in split_narration(text, limit) if part.strip()]
+
+
 def split_narration(text: str, limit: int) -> list[str]:
     """Choose a paragraph or sentence boundary near each limit, preserving the full script."""
     parts = []
@@ -41,7 +62,7 @@ def split_narration(text: str, limit: int) -> list[str]:
         cut = limit
         for boundary in (PARAGRAPH_END, SENTENCE_END, CLAUSE_END):
             end = max((match.end() for match in boundary.finditer(window)), default=0)
-            if end >= limit * .6:
+            if end >= limit * .35:
                 cut = end
                 break
         parts.append(text[:cut])
@@ -74,12 +95,32 @@ def build_ssml(
     voice: str,
     rate: int,
     voice_locale: Callable[[str], str],
+    *, style: str = "", role: str = "",
 ) -> str:
-    safe_rate = _safe_rate(rate)
-    paragraphs = "".join(f"<p>{html.escape(line.strip())}</p>" for line in text.splitlines() if line.strip())
-    return (f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="{html.escape(voice_locale(voice), quote=True)}">'
+    if role and not style:
+        raise ValueError("选择角色时请同时选择说话风格")
+    safe_rate = effective_speech_rate(voice, rate)
+    blocks = PARAGRAPH_END.split(text.strip())
+    paragraphs = []
+    for block in blocks:
+        lines = [line.strip() for line in block.splitlines() if line.strip()]
+        # Remove layout line breaks without joining adjacent English words.
+        joined = ""
+        for line in lines:
+            separator = "" if not joined or re.fullmatch(r"[\u3400-\u9fff]{2}", joined[-1:] + line[:1]) else " "
+            joined += separator + line
+        if joined:
+            content = html.escape(joined)
+            if style:
+                role_attribute = f' role="{html.escape(role, quote=True)}"' if role else ""
+                content = f'<mstts:express-as style="{html.escape(style, quote=True)}"{role_attribute}>{content}</mstts:express-as>'
+            paragraphs.append(f"<p>{content}</p>")
+    content = "".join(paragraphs)
+    if safe_rate:
+        content = f'<prosody rate="{safe_rate:+d}%">{content}</prosody>'
+    return (f'<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xmlns:mstts="https://www.w3.org/2001/mstts" xml:lang="{html.escape(voice_locale(voice), quote=True)}">'
             f'<voice name="{html.escape(voice, quote=True)}">'
-            f'<prosody rate="{safe_rate:+d}%">{paragraphs}</prosody></voice></speak>')
+            f'{content}</voice></speak>')
 
 
 def audio_extension(output_format: str) -> str:
@@ -180,8 +221,10 @@ async def synthesize(
     url = speech_api_url(base, "/cognitiveservices/v1")
     if not text.strip():
         raise ValueError("配音文稿为空")
-    rate_factor = 1 + _safe_rate(rate) / 100
-    parts = [part for part in split_narration(text, int(MAX_SEGMENT_CHARS * min(1, rate_factor))) if part.strip()]
+    requested_rate = rate
+    rate = effective_speech_rate(voice, rate)
+    rate_factor = 1 + rate / 100
+    parts = narration_segments(text, voice, rate)
     direct = len(text) <= VERIFY_DURATION_AFTER_CHARS * min(1, rate_factor)
     pcm_rate = 48000 if "-48khz-" in fmt else 24000
     pcm_format = f"riff-{pcm_rate // 1000}khz-16bit-mono-pcm"
@@ -189,10 +232,26 @@ async def synthesize(
     with tempfile.TemporaryDirectory(prefix="speech-", dir=output.parent) as directory:
         root = Path(directory)
         async with client_factory(timeout=120) as client:
+            style = settings.get("speech_style", "")
+            role = settings.get("speech_role", "")
+            if role and not style:
+                raise ValueError("选择角色时请同时选择说话风格")
+            if style or role:
+                response = await client.get(speech_api_url(base, "/cognitiveservices/voices/list"), headers={"Ocp-Apim-Subscription-Key": key})
+                response.raise_for_status()
+                capability = next((item for item in response.json() if item.get("ShortName") == voice), {})
+                if style not in (capability.get("StyleList") or []):
+                    raise ValueError(f"音色 {voice} 不支持风格 {style}，请选择自动风格或其他音色")
+                if role and role not in (capability.get("RolePlayList") or []):
+                    raise ValueError(f"音色 {voice} 不支持角色 {role}，请选择不指定角色或其他音色")
             async def request(part: str, index: str) -> bytes:
                 request_format = fmt if direct else pcm_format
-                ssml = build_ssml(part, voice, rate)
+                if role:
+                    ssml = build_ssml(part, voice, rate, style=style, role=role)
+                else:
+                    ssml = build_ssml(part, voice, rate, style=style) if style else build_ssml(part, voice, rate)
                 log_request("配音生成", url, {"voice": voice, "rate": rate, "format": request_format,
+                                              "requested_rate": requested_rate, "style": style, "role": role,
                                               "part": index, "parts": len(parts), "text": part, "ssml": ssml})
                 response = await client.post(
                     url,

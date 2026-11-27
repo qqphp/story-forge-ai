@@ -21,7 +21,7 @@ test("configuration dialogs remain scrollable at high display scaling", () => {
 });
 
 test("workflow voice and speech rate use matching control cards", () => {
-  assert.match(page, /<VoiceControl[^>]*label="配音音色"/);
+  assert.match(page, /<VoiceControl[^>]*label=\{label\}/);
   assert.match(css, /\.workflow-speech-grid>\*\{[^}]*min-height:/);
 });
 
@@ -118,7 +118,7 @@ test("completed works can regenerate narration and videos use that narration", (
   assert.match(page, /重新生成配音/);
   assert.match(page, /字幕根据原始配音重新生成/);
   assert.match(page, /使用最新配音/);
-  assert.match(page, /<VoiceControl label="配音音色" voices=\{voiceChoices\}/);
+  assert.match(page, /<NarrationControls voices=\{voiceItems\} voiceNames=\{voiceChoices\}/);
   assert.match(page, /<fieldset disabled=\{audioFormDisabled\}>/);
   assert.match(page, /disabled=\{audioFormDisabled\|\|musicLoading\|\|!voice\.trim\(\)\}/);
   assert.match(page, /disabled=\{videoRegenerating\|\|audioRegenerating\|\|!!coverRegenerating\}/);

@@ -92,6 +92,35 @@ class CreationOptionsTests(unittest.TestCase):
         self.client.delete(f"/api/background-music/{music['id']}")
         self.assertEqual(self.client.get(f"/api/workflows/{chosen['id']}").json()["background_music"]["name"], "默认音乐")
 
+    def test_speech_style_and_effective_rate_are_snapshotted_for_single_batch_and_regeneration(self):
+        self.addCleanup(main.REGENERATING_AUDIO.clear)
+        voice = "zh-CN-Xiaoxiao:DragonHDFlashLatestNeural"
+        chosen = self.create(voice=voice, speech_rate=-20, speech_style="chat")
+        self.assertEqual((chosen["speech_rate"], chosen["speech_style"]), (0, "chat"))
+        self.assertEqual(chosen["creation_params"]["speech_style"], "chat")
+        with patch.object(main, "process_workflows_parallel", AsyncMock()):
+            response = self.client.post("/api/workflows/batch", json={"books": [{"book_title": "甲"}, {"book_title": "乙"}],
+                "voice": voice, "speech_rate": -20, "speech_style": "chat"})
+        self.assertEqual(response.status_code, 202)
+        for task in response.json()["workflows"]:
+            saved = self.client.get(f"/api/workflows/{task['id']}").json()
+            self.assertEqual((saved["speech_rate"], saved["speech_style"]), (0, "chat"))
+        main.save_workflow(chosen["id"], status="completed", payload_update={"polished_drafts": [{"id": "draft", "text": "测试"}]})
+        endpoint = f"/api/workflows/{chosen['id']}/regenerate-audio"
+        with patch.object(main, "process_audio_regeneration", AsyncMock()):
+            self.assertEqual(self.client.post(endpoint, json={"voice": voice, "speech_style": "", "speech_rate": -20}).status_code, 202)
+        with main.db() as conn:
+            import json
+            payload = json.loads(conn.execute("SELECT payload FROM workflows WHERE id=?", (chosen["id"],)).fetchone()[0])
+        self.assertEqual((payload["audio_regenerate_job"]["options"]["speech_rate"], payload["audio_regenerate_job"]["options"]["speech_style"]), (0, ""))
+        self.assertEqual(payload["speech_style"], "chat")
+        main.save_workflow(chosen["id"], payload_update={"audio_regenerating": False})
+        with patch.object(main, "process_audio_regeneration", AsyncMock()):
+            self.assertEqual(self.client.post(endpoint, json={"voice": "zh-CN-XiaoyiNeural"}).status_code, 202)
+        with main.db() as conn:
+            payload = json.loads(conn.execute("SELECT payload FROM workflows WHERE id=?", (chosen["id"],)).fetchone()[0])
+        self.assertEqual(payload["audio_regenerate_job"]["options"]["speech_style"], "")
+
     def test_local_workflow_never_calls_image_model_and_generates_three_covers(self):
         task = self.create(local_cover=True)
 
