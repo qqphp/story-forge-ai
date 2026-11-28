@@ -1249,6 +1249,78 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertIn("中断", current["cover_error"]["message"])
         self.assertEqual(current["covers"], covers)
 
+    def test_cover_regeneration_accepts_wrong_ratio_and_preserves_other_assets(self):
+        wid, output, covers, assets = self._cover_workflow()
+        previous = self.client.get(f"/api/workflows/{wid}").json()
+        before = {path.name: path.read_bytes() for path in output.iterdir()}
+        raw = io.BytesIO()
+        Image.new("RGB", (100, 100), "navy").save(raw, "PNG")
+        calls = []
+
+        def respond(request):
+            calls.append(request)
+            return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(raw.getvalue()).decode()}]})
+
+        factory = httpx.AsyncClient
+        settings = {**main.DEFAULT_SETTINGS, "image_api_base": "https://image.example/v1", "image_api_key": "test", "image_model": "gpt-image-2.6-flare"}
+        with patch.object(main, "get_settings", return_value=settings), \
+             patch.object(main.httpx, "AsyncClient", side_effect=lambda **kwargs: factory(transport=httpx.MockTransport(respond), **kwargs)):
+            response = self.client.post(f"/api/workflows/{wid}/regenerate-cover", json={"cover_url": covers[1]["url"]})
+        self.assertEqual(response.status_code, 202)
+        task = self.client.get(f"/api/workflows/{wid}").json()
+        self.assertIsNone(task["cover_error"])
+        self.assertIsNone(task["cover_regenerating"])
+        self.assertEqual(task["covers"][0], covers[0])
+        replacement = task["covers"][1]
+        self.assertNotEqual(replacement["url"], covers[1]["url"])
+        self.assertEqual((replacement["image_ratio"], replacement["resolution"]), ("16:9", "100×100"))
+        self.assertEqual((output / Path(replacement["url"]).name).read_bytes(), raw.getvalue())
+        self.assertFalse((output / "cover-2.png").exists())
+        self.assertEqual((output / "cover-1.png").read_bytes(), before["cover-1.png"])
+        for key in assets:
+            self.assertEqual(task[key], previous[key])
+        self.assertEqual(len(calls), 1)
+
+    def test_single_and_batch_complete_when_provider_returns_square_for_portrait(self):
+        cover = self.client.post("/api/prompts", json={"kind": "cover", "name": "比例校验", "text": "按指定比例构图", "image_sizes": ["9:16", "16:9", "1:1"]}).json()
+        options = {"cover_prompt_ids": [cover["id"]], "background_music_id": None}
+        with patch.object(main, "process_workflow", AsyncMock()), patch.object(main, "process_workflows_parallel", AsyncMock()):
+            single = self.client.post("/api/workflows", json={"book_title": "单个比例测试", **options}).json()
+            batch = self.client.post("/api/workflows/batch", json={"books": [{"book_title": "批量甲"}, {"book_title": "批量乙"}], **options}).json()
+        raw = io.BytesIO()
+        Image.new("RGB", (100, 100), "navy").save(raw, "PNG")
+        calls = []
+
+        def respond(request):
+            calls.append(request)
+            return httpx.Response(200, json={"data": [{"b64_json": base64.b64encode(raw.getvalue()).decode()}]})
+
+        async def speech(_text, _voice, _rate, _settings, output):
+            output.write_bytes(pcm(1))
+            return output
+
+        def subtitles(path, text, _locale):
+            from backend.integrations.subtitles import write_subtitle_files
+            return write_subtitle_files(path, [{"start": 0, "end": 1, "text": text}])
+
+        settings = {**main.DEFAULT_SETTINGS, "image_api_base": "https://image.example/v1", "image_api_key": "test", "image_model": "gpt-image-2.6-flare"}
+        factory = httpx.AsyncClient
+        with patch.object(main, "get_settings", return_value=settings), patch.object(main, "llm", AsyncMock(return_value=None)), \
+             patch.object(main, "speech", side_effect=speech), patch.object(main, "generate_subtitles", side_effect=subtitles), \
+             patch.object(main.httpx, "AsyncClient", side_effect=lambda **kwargs: factory(transport=httpx.MockTransport(respond), **kwargs)), \
+             patch.object(executor.subprocess, "run", return_value=Mock(returncode=0)):
+            for item in [single, *batch["workflows"]]:
+                asyncio.run(main.process_workflow(item["id"]))
+                task = self.client.get(f"/api/workflows/{item['id']}").json()
+                self.assertEqual((task["status"], task["step"]), ("completed", 8), task.get("error"))
+                self.assertEqual({cover["image_ratio"] for cover in task["covers"]}, {"1:1", "16:9", "9:16"})
+                self.assertEqual(len(task["covers"]), 3)
+                for generated in task["covers"]:
+                    self.assertEqual(generated["resolution"], "100×100")
+                    self.assertEqual((main.MEDIA / task["output_dir"] / Path(generated["url"]).name).read_bytes(), raw.getvalue())
+                self.assertTrue(task["videos"])
+        self.assertEqual(len(calls), 9)
+
     def test_completed_workflow_regenerates_video_from_current_settings_only(self):
         before = self._completed_workflow("按设置重合成")
         output_dir = main.MEDIA / before["output_dir"]

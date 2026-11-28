@@ -14,7 +14,8 @@ from backend.integrations.cover import generate_cover
 class CoverPromptTests(unittest.TestCase):
     def prompt_for(self, ratio, author="钱钟书"):
         raw = io.BytesIO()
-        Image.new("RGB", (8, 8)).save(raw, "PNG")
+        width, height = map(int, ratio.split(":"))
+        Image.new("RGB", (width * 8, height * 8)).save(raw, "PNG")
         response = Mock()
         response.json.return_value = {"data": [{"b64_json": base64.b64encode(raw.getvalue()).decode()}]}
         client = AsyncMock()
@@ -29,10 +30,11 @@ class CoverPromptTests(unittest.TestCase):
                 log, Mock(return_value=client),
             ))
         payload = client.post.call_args.kwargs["json"]
-        self.assertEqual(log.call_args.args[2], payload)
+        request_log = next(call for call in log.call_args_list if call.args[0] == "封面生成")
+        self.assertEqual(request_log.args[2], payload)
         self.assertIn("知识分子的婚恋与职业困境", payload["prompt"])
         self.assertIn("不要把简介排印在画面上", payload["prompt"])
-        self.assertTrue(payload["prompt"].endswith(f"图片比例：{ratio}"))
+        self.assertEqual(payload["prompt"].count(f"图片比例：{ratio}"), 1)
         self.assertNotIn("size", payload)
         return payload["prompt"].split("【本张图片的最终要求", 1)[1]
 

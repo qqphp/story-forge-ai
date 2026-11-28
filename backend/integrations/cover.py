@@ -1,11 +1,41 @@
 """Cover-image providers and deterministic local fallback."""
 
 import base64
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from PIL import Image, ImageDraw, ImageFont
+
+
+class CoverValidationError(RuntimeError):
+    """A returned image cannot be published as the requested cover."""
+
+
+def cover_dimensions(image_ratio: str) -> tuple[int, int]:
+    width, height = map(float, image_ratio.split(":"))
+    if width <= 0 or height <= 0:
+        raise ValueError("封面比例无效")
+    if width == height:
+        return 1024, 1024
+    if width > height:
+        return 1536, max(16, round(1536 * height / width / 16) * 16)
+    return max(16, round(1536 * width / height / 16) * 16), 1536
+
+
+def cover_canvas_prompt(image_ratio: str) -> str:
+    width, height = cover_dimensions(image_ratio)
+    if width == height:
+        direction = "正方形"
+    elif width > height:
+        direction = "横版"
+    else:
+        direction = "竖版"
+    return (
+        f"输出一张{direction}图片，文件宽 {width} 像素、高 {height} 像素，图片比例：{image_ratio}。"
+        "按完整画布独立构图，画面铺满画布，不加外框或补边。"
+    )
 
 
 def make_local_cover(path: Path, title: str, author: str, index: int) -> None:
@@ -54,11 +84,15 @@ async def generate_cover(
 ) -> tuple[bool, str]:
     """Use an OpenAI-compatible endpoint, falling back to a local cover."""
     if settings.get("image_api_key") and settings.get("image_model"):
+        width, height = cover_dimensions(image_ratio)
+        canvas_prompt = cover_canvas_prompt(image_ratio)
+        url = settings["image_api_base"].rstrip("/").removesuffix("/images/generations") + "/images/generations"
+        result = {"requested_ratio": image_ratio, "target_size": f"{width}×{height}",
+                  "actual_resolution": None, "status": "failed"}
         try:
-            url = settings["image_api_base"].rstrip("/").removesuffix("/images/generations") + "/images/generations"
             if image_ratio == "1:1":
                 text_requirement = (
-                    f"生成正方形书籍封面，必须清晰排印书名：{title}\n"
+                    f"必须清晰排印书名：{title}\n"
                     + (f"必须清晰排印作者：{author}\n" if author.strip() else "未提供作者，只排印书名，不编造姓名或占位文字。\n")
                     + "书名为主标题，作者为次要文字，完整、准确、易读，与画面协调。"
                     "不得遗漏上述文字，不添加书名号、副标题、推荐语、出版社或水印。"
@@ -66,19 +100,18 @@ async def generate_cover(
             else:
                 text_requirement = (
                     "生成适合视频背景的纯视觉画面，禁止出现任何文字，包括书名、作者、字母、数字、标志和水印。"
-                    "按当前比例独立构图，不裁切方形封面，不预留文字框。"
+                    "不预留文字框。"
                 )
-            ratio_prompt = (
-                f"{prompt}\n\n【本张图片的最终要求；与模板冲突时以本段为准】\n"
-                f"{text_requirement}\n图片比例：{image_ratio}"
-            )
             payload = {
                 "model": settings["image_model"],
                 "n": 1,
                 "prompt": (
+                    f"【封面提示词模板】\n{prompt}\n\n"
+                    f"【书籍信息】\n"
                     f"书名：{title}\n作者：{author or '未提供'}\n"
                     f"书籍简介（仅用于理解主题、情绪和视觉意象，不要把简介排印在画面上）：\n{description}\n\n"
-                    f"视觉要求：\n{ratio_prompt}"
+                    f"【本张图片的最终要求；与模板冲突时以本段为准】\n"
+                    f"{canvas_prompt}\n{text_requirement}"
                 ),
             }
             log_request("封面生成", url, payload)
@@ -90,11 +123,36 @@ async def generate_cover(
                 )
                 response.raise_for_status()
                 data = response.json()["data"][0]
-                raw = base64.b64decode(data["b64_json"]) if data.get("b64_json") else (await client.get(data["url"])).content
-                path.write_bytes(raw)
-                with Image.open(path) as generated:
-                    return True, f"{generated.width}×{generated.height}"
+                if data.get("b64_json"):
+                    try:
+                        raw = base64.b64decode(data["b64_json"], validate=True)
+                    except ValueError as exc:
+                        result["status"] = "invalid_image"
+                        raise CoverValidationError(f"封面图片无效：请求比例 {image_ratio}，目标尺寸 {width}×{height}，实际尺寸无法读取") from exc
+                else:
+                    downloaded = await client.get(data["url"])
+                    downloaded.raise_for_status()
+                    raw = downloaded.content
+            with tempfile.TemporaryDirectory(prefix="cover-", dir=path.parent) as directory:
+                staged = Path(directory) / "generated"
+                staged.write_bytes(raw)
+                try:
+                    with Image.open(staged) as generated:
+                        generated.load()
+                        actual_width, actual_height = generated.size
+                except (OSError, ValueError, Image.DecompressionBombError) as exc:
+                    result["status"] = "invalid_image"
+                    raise CoverValidationError(f"封面图片无效：请求比例 {image_ratio}，目标尺寸 {width}×{height}，实际尺寸无法读取") from exc
+                result["actual_resolution"] = f"{actual_width}×{actual_height}"
+                staged.replace(path)
+            result["status"] = "ok"
+            log_request("封面生成结果", url, result)
+            return True, str(result["actual_resolution"])
+        except CoverValidationError:
+            log_request("封面生成结果", url, result)
+            raise
         except Exception as exc:
+            log_request("封面生成结果", url, result)
             if not allow_fallback:
                 raise RuntimeError("图片服务生成失败，请检查模型配置和请求日志后重试") from exc
     elif not allow_fallback:
