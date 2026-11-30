@@ -1,4 +1,4 @@
-"""Eighteen code-drawn cover layouts, using only bundled fonts and Pillow."""
+"""Code-drawn cover layouts, using only bundled fonts and Pillow."""
 
 import random
 from pathlib import Path
@@ -16,7 +16,7 @@ STYLES = (
     ("landscape", "山水剪影", "#DCE3DA", "#263F3A", "#76958A"),
     ("editorial", "现代书刊", "#F5F0E8", "#222F43", "#B9503E"),
 )
-SIZES = {"1:1": (1080, 1080), "16:9": (1920, 1080), "9:16": (1080, 1920)}
+SIZES = {"1:1": (1080, 1080), "16:9": (1920, 1080), "9:16": (1080, 1920), "3:4": (1080, 1440), "4:3": (1440, 1080)}
 
 
 def _fit(draw: ImageDraw.ImageDraw, text: str, font_file: Path, width: int, height: int, initial: int):
@@ -91,10 +91,10 @@ def render_local_cover(path: Path, title: str, author: str, ratio: str, style_in
     return {"template_id": f"{key}-{'square' if width == height else 'portrait' if portrait else 'landscape'}", "prompt_name": name, "image_ratio": ratio, "resolution": f"{width}×{height}", "provider": "local_template"}
 
 
-def generate_local_covers(output_dir: Path, title: str, author: str) -> list[dict[str, str]]:
+def generate_local_covers(output_dir: Path, title: str, author: str, ratios: list[str] | None = None) -> list[dict[str, str]]:
     covers = []
     style_index = random.randrange(len(STYLES))
-    for index, ratio in enumerate(SIZES, 1):
+    for index, ratio in enumerate(SIZES if ratios is None else ratios, 1):
         path = output_dir / f"cover-{index}.png"
         metadata = render_local_cover(path, title, author, ratio, style_index)
         covers.append({**metadata, "url": f"/media/{output_dir.name}/{path.name}"})

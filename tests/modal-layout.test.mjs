@@ -91,7 +91,9 @@ test("workflow creation supports background music mixing controls", () => {
   assert.match(page, /function MusicMixControl/);
   assert.match(page, /background_music_id:musicId\|\|null/);
   assert.match(page, /background_music_volume:musicVolume/);
-  assert.equal((page.match(/\[musicVolume,setMusicVolume\]=useState\(0\.1\)/g) || []).length, 2);
+  assert.equal((page.match(/\[musicVolume,setMusicVolume\]=useState\(0\.2\)/g) || []).length, 2);
+  assert.equal((page.match(/\[fadeIn,setFadeIn\]=useState\(0\)/g) || []).length, 2);
+  assert.equal((page.match(/\[fadeOut,setFadeOut\]=useState\(5\)/g) || []).length, 2);
   assert.match(page, /音量 <b>\{volume\.toFixed\(2\)\}<\/b>[\s\S]*?type="range" min="0" max="1" step="0\.05"/);
   assert.match(page, /淡入时间/);
   assert.match(page, /淡出时间/);
@@ -214,9 +216,9 @@ test("video details show encoded resolution and duration", () => {
   assert.match(page, /视频时长：\{formatVideoDuration\(a\.duration\)\}/);
 });
 
-test("cover prompt requires square and both video cover ratios", () => {
-  assert.match(page, /\["1:1","16:9","9:16"\]\.every\(size=>imageSizes\.includes\(size\)\)/);
-  assert.match(page, /disabled=\{\["1:1","16:9","9:16"\]\.includes\(size\)\}/);
+test("cover prompt requires square and allows optional video cover ratios", () => {
+  assert.match(page, /hasRequiredCoverSizes=imageSizes\.includes\("1:1"\)/);
+  assert.match(page, /disabled=\{size==="1:1"\}/);
   assert.match(page, /<ImageSizePicker value=\{imageSizes\} onChange=\{setImageSizes\}\/>/);
   assert.match(page, /disabled=\{!connected\|\|!name\.trim\(\)\|\|!text\.trim\(\)\|\|\(kind==="cover"&&!hasRequiredCoverSizes\)\|\|saving\}/);
 });

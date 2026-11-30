@@ -46,13 +46,17 @@ def create_workflow(
         ).fetchall()
         if cover_ids and not options.local_cover and not cover_rows:
             raise HTTPException(422, "选择的封面提示词不存在，请先添加模板")
+        if not options.local_cover and cover_rows:
+            missing = [ratio for ratio in ["1:1", *options.video_ratios] if ratio not in json.loads(cover_rows[0]["image_sizes"])]
+            if missing:
+                raise HTTPException(422, f"所选封面提示词缺少比例：{'、'.join(missing)}，请补齐封面比例或启用本地生成封面")
         music_row = conn.execute("SELECT id,name,url,category,source_type,original_filename FROM background_music WHERE id=?", (options.background_music_id,)).fetchone() if options.background_music_id else None
         if "background_music_id" not in options.model_fields_set:
             music_row = conn.execute("SELECT id,name,url,category,source_type,original_filename FROM background_music WHERE is_default=1").fetchone()
         if options.background_music_id and not music_row:
             raise HTTPException(422, "选择的背景音乐不存在")
     output_dir, _ = create_media_dir()
-    payload = {"output_dir": output_dir, "local_cover": options.local_cover,
+    payload = {"output_dir": output_dir, "local_cover": options.local_cover, "video_ratios": options.video_ratios,
                "writing_prompts": [{**dict(row), "steps": json.loads(row["steps"]), "enabled": True} for row in writing_rows],
                "cover_prompts": [{"id": r["id"], "name": r["name"], "text": r["text"], "image_sizes": json.loads(r["image_sizes"]), "enabled": True} for r in cover_rows],
                "voices": [options.voice], "speech_rate": effective_speech_rate(options.voice, options.speech_rate),
@@ -65,7 +69,7 @@ def create_workflow(
     payload["singleton_prompts"] = singleton_prompts
     payload["video_title"] = ""
     payload["creation_params"] = {**book.model_dump(), **{key: payload[key] for key in (
-        "local_cover", "writing_prompts", "cover_prompts", "voices", "speech_rate", "speech_style", "speech_role", "background_music",
+        "local_cover", "video_ratios", "writing_prompts", "cover_prompts", "voices", "speech_rate", "speech_style", "speech_role", "background_music",
         "background_music_volume", "background_music_fade_in", "background_music_fade_out")}}
     with db() as conn:
         conn.execute("INSERT INTO workflows VALUES(?,?,?,?,?,?,?,?,?,?)",

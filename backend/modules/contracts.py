@@ -17,6 +17,7 @@ class PromptItem(BaseModel):
 
 class WorkflowOptions(BaseModel):
     local_cover: bool = False
+    video_ratios: list[Literal["16:9", "9:16", "3:4", "4:3"]] = Field(default_factory=lambda: ["16:9", "9:16"], min_length=1, max_length=4)
     writing_prompt_ids: list[str] = Field(default_factory=list, max_length=1)
     cover_prompt_ids: list[str] = Field(default_factory=list, max_length=1)
     voice: str = Field(default="zh-CN-XiaoxiaoNeural", min_length=1, max_length=120)
@@ -25,8 +26,13 @@ class WorkflowOptions(BaseModel):
     speech_role: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
     background_music_id: str | None = Field(default=None, max_length=40)
     background_music_volume: float = Field(default=.2, ge=0, le=1)
-    background_music_fade_in: float = Field(default=2, ge=0, le=10)
-    background_music_fade_out: float = Field(default=2, ge=0, le=10)
+    background_music_fade_in: float = Field(default=0, ge=0, le=10)
+    background_music_fade_out: float = Field(default=5, ge=0, le=10)
+
+    @field_validator("video_ratios")
+    @classmethod
+    def unique_video_ratios(cls, values: list[str]) -> list[str]:
+        return list(dict.fromkeys(values))
 
 
 class BookCreate(BaseModel):
@@ -186,7 +192,7 @@ class SubtitlePreview(BaseModel):
     background_overlay_enabled: bool = True
     background_overlay_opacity: float = Field(default=0.25, ge=0, le=1)
     record_label_image_id: str | None = Field(default=None, pattern=r"^(initial|[a-f0-9]{32})$")
-    orientation: Literal["landscape", "portrait"] = "portrait"
+    orientation: Literal["landscape", "portrait", "3:4", "4:3"] = "portrait"
     style: SubtitleStyle = Field(default_factory=SubtitleStyle)
     text: str = Field(default="慢下来，读一本好书。\n在文字中遇见更大的世界。", min_length=1, max_length=200)
 

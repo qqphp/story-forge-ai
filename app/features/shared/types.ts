@@ -1,4 +1,6 @@
 export type VoiceFilters = { language: string; locale: string; scenario: string; personality: string };
+export type VideoRatio = "16:9" | "9:16" | "3:4" | "4:3";
+export type VideoOrientation = "landscape" | "portrait" | "3:4" | "4:3";
 export type WritingStep = { id: string; name: string; text: string };
 export type PromptTemplate = {
   id: string;
@@ -13,6 +15,7 @@ export type PromptTemplate = {
 export type SingletonPromptKind = "book_description" | "video_title" | "subtitle_refinement";
 export type CreationParams = {
   book_title?: string; author?: string; edition?: string; local_cover?: boolean;
+  video_ratios?: VideoRatio[];
   writing_prompts?: PromptTemplate[]; cover_prompts?: PromptTemplate[];
   voices?: string[]; speech_rate?: number; speech_style?: string; speech_role?: string; background_music?: Pick<BackgroundMusic, "id" | "name"> | null;
   background_music_volume?: number; background_music_fade_in?: number; background_music_fade_out?: number;
@@ -20,7 +23,8 @@ export type CreationParams = {
 export type Asset = {
   absolute_path?: string | null;
   prompt_id?: string | null;
-  orientation?: "landscape" | "portrait";
+  orientation?: VideoOrientation;
+  video_ratio?: VideoRatio;
   template_id?: string;
   url: string;
   voice?: string;
@@ -73,6 +77,7 @@ export type RequestLog = { id: number; request_type: string; request_url: string
 export type WorkspacePage = "workspace" | "prompts" | "models" | "voice" | "video" | "logs";
 export type AppSettings = { background_blur_enabled: boolean; background_blur_strength: number; background_overlay_enabled: boolean; background_overlay_opacity: number; record_label_image_id?: string | null; text_api_base: string; text_api_key: string; image_api_base: string; image_api_key: string; model: string; image_model: string; firecrawl_enabled: boolean; firecrawl_api_key: string; azure_speech_key: string; azure_speech_base: string; voice_format: string; voices: string[]; speech_rate: number; speech_style?: string; speech_role?: string; voice_filters?: VoiceFilters; video_orientation: "landscape" | "portrait"; burn_subtitles: boolean; subtitle_style: SubtitleStyle; video_generation_method: "local" | "stock"; stock_video_provider: "pexels" | "pixabay"; pexels_api_base: string; pexels_api_key: string; pixabay_api_base: string; pixabay_api_key: string };
 export type Workflow = {
+  video_ratios?: VideoRatio[];
   video_title?: string; creation_params?: CreationParams;
   writing_prompts?: PromptTemplate[]; voices?: string[]; speech_rate?: number; speech_style?: string; speech_role?: string;
   background_music?: Pick<BackgroundMusic, "id" | "name"> | null;

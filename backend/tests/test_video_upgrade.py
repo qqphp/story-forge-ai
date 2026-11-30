@@ -22,13 +22,35 @@ class VideoUpgradeTests(unittest.TestCase):
             with self.assertRaises(ValueError):record_labels.store_label(b'not an image')
             with self.assertRaises(ValueError):record_labels.store_label(b'x'*(10*1024*1024+1))
 
-    def test_local_cover_set_has_three_consistent_templates(self):
+    def test_local_cover_set_has_five_consistent_templates(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);covers=generate_local_covers(root,'测试书名','')
-            self.assertEqual([c['image_ratio'] for c in covers],['1:1','16:9','9:16'])
+            self.assertEqual([c['image_ratio'] for c in covers],['1:1','16:9','9:16','3:4','4:3'])
             self.assertEqual(len({c['template_id'].split('-')[0] for c in covers}),1)
-            for cover,expected in zip(covers,[(1080,1080),(1920,1080),(1080,1920)]):
+            for cover,expected in zip(covers,[(1080,1080),(1920,1080),(1080,1920),(1080,1440),(1440,1080)]):
                 with Image.open(root/Path(cover['url']).name) as image:self.assertEqual(image.size,expected)
+
+    def test_only_selected_ratios_use_matching_backgrounds(self):
+        for ratios in (["3:4"], ["16:9", "9:16", "3:4", "4:3"]):
+            with self.subTest(ratios=ratios), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                covers = [dict(image_ratio=r, url=f'/media/x/{r.replace(":", "-")}.png') for r in ["1:1", *ratios]]
+                calls = []
+                def command(ffmpeg, cover, audio, out, **kwargs):
+                    calls.append((cover.name, kwargs['orientation'], kwargs['background_cover'].name))
+                    self.assertNotIn(':', out.name)
+                    return [ffmpeg, str(out)]
+                def run(command, **kwargs):
+                    Path(command[-1]).write_bytes(b'video')
+                    return type('Result', (), dict(returncode=0, stderr=b''))()
+                with patch('backend.integrations.player.player_command', side_effect=command), patch('backend.modules.workflows.executor.subprocess.run', side_effect=run), patch('backend.modules.workflows.executor.probe_audio_duration', return_value=1), patch('backend.modules.workflows.executor.probe_video_metadata', return_value=(None, 1)):
+                    videos = asyncio.run(compose_videos('x', dict(book_title='测试', output_dir='x', video_ratios=ratios), dict(burn_subtitles=False), root, covers, [dict(draft_id='a', voice='voice', url='/media/x/a.mp3')], description='', is_deleting=lambda _:False, llm=AsyncMock(), video_command=command, download_stock_videos=AsyncMock(), log_request=lambda *a:None))
+                self.assertEqual([v['video_ratio'] for v in videos], ratios)
+                self.assertEqual([call[2] for call in calls], [r.replace(':','-')+'.png' for r in ratios])
+                self.assertTrue(all(call[0]=='1-1.png' for call in calls))
+                self.assertEqual(len({v['url'] for v in videos}), len(ratios))
+                if ratios == ['3:4']:
+                    self.assertEqual(videos[0]['resolution'], '1080 × 1440')
 
     def test_each_draft_uses_its_square_and_directional_background(self):
         with tempfile.TemporaryDirectory() as directory:

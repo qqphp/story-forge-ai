@@ -7,6 +7,10 @@ from backend.integrations.fonts import FONTS_DIR
 
 
 def layout(width, height):
+    if (width, height) == (1440, 1080):
+        return dict(cover=(85, 260, 350), disc=(275, 260, 350), caption=(710, 300, 650, 340), wave=(230, 740, 980, 80), footer=950)
+    if (width, height) == (1080, 1440):
+        return dict(cover=(150, 240, 390), disc=(410, 240, 390), caption=(80, 780, 920, 300), wave=(180, 1130, 720, 80), footer=1270)
     if width > height:
         return dict(cover=(120, 280, 400), disc=(350, 280, 400), caption=(850, 360, 1000, 300), wave=(960, 740, 780, 80), footer=950)
     return dict(cover=(180, 470, 470), disc=(430, 470, 470), caption=(80, 1140, 920, 320), wave=(180, 1510, 720, 100), footer=1750)
@@ -74,11 +78,11 @@ def artwork(cover: Path, output: Path, width: int, height: int, background_cover
 
 
 def player_command(ffmpeg, cover, narration, output, *, orientation='portrait', stock_manifest=None, subtitles=None, subtitle_style=None, background_overlay_enabled=True, background_overlay_opacity=.25, background_blur_enabled=False, background_blur_strength=20, duration=None, background_cover=None, record_label_image_id=None, **kwargs):
-    from backend.integrations.video import probe_audio_duration
+    from backend.integrations.video import probe_audio_duration, VIDEO_DIMENSIONS
     from backend.integrations.subtitle_burn import burn_subtitle_filter
     duration=duration or probe_audio_duration(narration)
     if not duration or duration<=0:raise RuntimeError('无法读取配音时长')
-    w,h=(1920,1080) if orientation=='landscape' else (1080,1920)
+    w,h=VIDEO_DIMENSIONS[orientation]
     b=artwork(cover,output,w,h,background_cover,record_label_image_id)
     command=[ffmpeg,'-y','-filter_complex_threads',str(min(8, os.cpu_count() or 1))]
     if stock_manifest:command+=['-stream_loop','-1','-f','concat','-safe','0','-i',str(stock_manifest)]

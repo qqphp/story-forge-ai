@@ -18,7 +18,7 @@ from backend.modules.workflows.application import BACKGROUND_MUSIC_STEP
 from backend.modules.workflows.broadcast import BroadcastWriter, DEFAULT_WRITING_GUIDANCE, WorkflowDeleted
 from backend.modules.workflows.content import demo_copy, generated_taxonomy
 from backend.modules.workflows.repository import finish_audio_regeneration
-from backend.integrations.video import probe_audio_duration, probe_video_metadata, video_encode_timeout, write_concat_manifest
+from backend.integrations.video import VIDEO_DIMENSIONS, probe_audio_duration, probe_video_metadata, video_encode_timeout, write_concat_manifest
 from backend.integrations.stock_video import natural_scenery_query
 from backend.integrations.subtitle_refinement import optimize_subtitles
 
@@ -178,12 +178,12 @@ async def execute_workflow(
         save(wid, step=7, progress=76, payload_update={"tags": tags, "topics": topics})
 
         if item.get("local_cover", False):
-            covers = await asyncio.to_thread(generate_local_covers, output_dir, title, author)
+            covers = await asyncio.to_thread(generate_local_covers, output_dir, title, author, ["1:1", *item.get("video_ratios", ["16:9", "9:16"])])
             if is_deleting(wid): return
         else:
             prompt = next((p for p in item.get("cover_prompts", []) if p.get("enabled")), {"text": "克制、文学感、适合短视频竖版", "image_sizes": DEFAULT_IMAGE_SIZES})
             covers, cover_index = [], 0
-            for image_ratio in dict.fromkeys((prompt.get("image_sizes") or []) + DEFAULT_IMAGE_SIZES):
+            for image_ratio in dict.fromkeys((prompt.get("image_sizes") or []) + ["1:1", *item.get("video_ratios", ["16:9", "9:16"])]):
                 if is_deleting(wid): return
                 cover_index += 1
                 path = output_dir / f"cover-{cover_index}.png"
@@ -328,7 +328,8 @@ async def compose_videos(
         subtitle_items = []
     batch = str(time.time_ns())
     videos, ffmpeg = [], os.getenv("FFMPEG_PATH", "ffmpeg")
-    orientation = "landscape"
+    ratios = item.get("video_ratios", ["16:9", "9:16"])
+    orientation = "portrait" if ratios[0] in ("9:16", "3:4") else "landscape"
     if not covers:
         raise RuntimeError("缺少视频封面")
     background_music = item.get("background_music")
@@ -375,7 +376,7 @@ async def compose_videos(
         for group_index, (group_id, group) in enumerate(groups.items()):
             template = next(iter(group.values())).get("template_id", "literary")
             style_index = next((i for i, style in enumerate(STYLES) if template.startswith(style[0])), 0)
-            for ratio in DEFAULT_IMAGE_SIZES:
+            for ratio in ["1:1", *ratios]:
                 if ratio not in group:
                     path = output_dir / f"cover-generated-{batch}-{group_index}-{ratio.replace(':', '-')}.png"
                     created.append(path.with_suffix(""))
@@ -396,16 +397,17 @@ async def compose_videos(
                 paths = write_subtitle_files(staged, cues, prepared=json_path.is_file())
                 replacement = {"draft_id": audio["draft_id"], "voice": audio["voice"], **{f"{key}_url": f"/media/{item['output_dir']}/{path.name}" for key, path in paths.items()}}
                 subtitle_items[:] = [track for track in subtitle_items if not (track.get("draft_id") == audio["draft_id"] and track.get("voice") == audio["voice"])] + [replacement]
-            for orientation in ("landscape", "portrait"):
+            for ratio in ratios:
+                orientation = {"16:9": "landscape", "9:16": "portrait"}.get(ratio, ratio)
                 if is_deleting(wid):
                     return None
                 name = output_name(index) if output_name else f"video-{index + 1}-{batch}.mp4"
-                name = name.replace(".mp4", f"-{orientation}.mp4")
+                name = name.replace(".mp4", f"-{orientation.replace(':', '-')}.mp4")
                 if Path(name).name != name:
                     raise RuntimeError("视频文件名无效")
                 group = list(groups.values())[index % len(groups)]
                 cover = output_dir / _media_name(group["1:1"]["url"])
-                background_cover = output_dir / _media_name(group["16:9" if orientation == "landscape" else "9:16"]["url"])
+                background_cover = output_dir / _media_name(group[ratio]["url"])
                 narration = output_dir / _media_name(str(audio["url"]))
                 out = output_dir / name
                 created.append(out.with_suffix(""))
@@ -435,8 +437,9 @@ async def compose_videos(
                         "url": f"/media/{item['output_dir']}/{out.name}",
                         "background_music": background_music.get("name") if background_music else "",
                         "orientation": orientation,
+                        "video_ratio": ratio,
                         "source": settings.get("stock_video_provider") if stock_manifest else "local",
-                        "resolution": resolution or ("1920 × 1080" if orientation == "landscape" else "1080 × 1920"),
+                        "resolution": resolution or " × ".join(map(str, VIDEO_DIMENSIONS[orientation])),
                         "duration": duration,
                     })
         completed = True
@@ -491,7 +494,7 @@ async def regenerate_workflow_videos(
         )
         if videos is None or is_deleting(wid):
             return
-        if len(videos) != len(audio_items) * 2:
+        if len(videos) != len(audio_items) * len(item.get("video_ratios", ["16:9", "9:16"])):
             raise RuntimeError("视频合成失败，已保留原来的视频")
         with db() as conn:
             current = conn.execute("SELECT status FROM workflows WHERE id=?", (wid,)).fetchone()

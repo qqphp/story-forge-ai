@@ -21,6 +21,7 @@ export function WorkflowDetails({task}:{task:Workflow}) {
   const rows=[
     ["书籍名称",value(params.book_title)],["作者",value(params.author)],["版本",value(params.edition)],
     ["本地生成封面",params.local_cover===undefined?"未记录":params.local_cover?"已启用":"未启用"],
+    ["视频生成比例",params.video_ratios?.join("、")||"16:9、9:16"],
     ["配音音色",params.voices?.join("、")||"未记录"],["语速",params.speech_rate===undefined?"未记录":`${params.speech_rate>0?"+":""}${params.speech_rate}%`],
     ["说话风格",params.speech_style||"自动"],["角色",params.speech_role||"不指定"],
     ["背景音乐",params.background_music===undefined?"未记录":params.background_music?.name||"不使用"],
@@ -38,7 +39,7 @@ export function WorkflowDetails({task}:{task:Workflow}) {
     <section className="result-section turbopush-details"><h3>TurboPush</h3><p className="history-note">多平台内容发布工具 · 每条视频单独复制 JSON</p>
       <dl><dt>视频标题</dt><dd>{publishingTitle(task)}</dd><dt>视频简介</dt><dd>{task.description||"未记录"}</dd></dl>
       <div className="turbopush-videos">{task.videos?.length?task.videos.map(video=><article key={video.url}>
-        <b>{video.orientation==="landscape"?"横版 16:9":video.orientation==="portrait"?"竖版 9:16":"方向未记录"} · {task.polished_drafts?.find(d=>d.id===video.draft_id)?.prompt_name||video.draft_id||"分享稿"}{video.voice?` · ${video.voice}`:""}</b>
+        <b>{video.video_ratio||(video.orientation==="landscape"?"横版 16:9":video.orientation==="portrait"?"竖版 9:16":video.orientation||"方向未记录")} · {task.polished_drafts?.find(d=>d.id===video.draft_id)?.prompt_name||video.draft_id||"分享稿"}{video.voice?` · ${video.voice}`:""}</b>
         <code>{video.absolute_path||"文件缺失或路径无效"}</code>
         <button type="button" className="secondary" disabled={!video.absolute_path} onClick={()=>video.absolute_path&&copy(video.absolute_path)}>复制 JSON</button>
       </article>):<p>视频尚未生成</p>}</div>

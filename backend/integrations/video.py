@@ -7,6 +7,8 @@ import subprocess
 
 from backend.integrations.subtitle_burn import burn_subtitle_filter
 
+VIDEO_DIMENSIONS = {"landscape": (1920, 1080), "portrait": (1080, 1920), "3:4": (1080, 1440), "4:3": (1440, 1080)}
+
 
 def probe_audio_duration(path: Path) -> float | None:
     ffprobe = os.getenv("FFPROBE_PATH", "ffprobe")
@@ -72,7 +74,7 @@ def video_command(
     subtitle_font: str | None = None,
     subtitle_style: dict | None = None,
 ) -> list[str]:
-    width, height = (1920, 1080) if orientation == "landscape" else (1080, 1920)
+    width, height = VIDEO_DIMENSIONS[orientation]
     if stock_manifest:
         command = [ffmpeg, "-y", "-stream_loop", "-1", "-f", "concat", "-safe", "0", "-i", str(stock_manifest), "-i", str(narration)]
     else:
@@ -109,7 +111,7 @@ def write_concat_manifest(path: Path, videos: list[Path]) -> Path:
 
 def normalize_stock_videos(ffmpeg: str, videos: list[Path], output_dir: Path, orientation: str, duration_limit: float | None = None) -> list[Path]:
     """Normalize varying provider clips so FFmpeg's concat demuxer can loop them safely."""
-    width, height = (1920, 1080) if orientation == "landscape" else (1080, 1920)
+    width, height = VIDEO_DIMENSIONS[orientation]
     normalized: list[Path] = []
     for index, source in enumerate(videos, 1):
         target = output_dir / f"{source.stem}-normalized.mp4"

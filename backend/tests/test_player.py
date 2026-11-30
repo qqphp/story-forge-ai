@@ -29,7 +29,24 @@ class PlayerSubtitleTests(unittest.TestCase):
         self.assertTrue(all(len(cue['text']) <= 16 for cue in cues))
 
     def test_caption_anchors_are_inside_separate_regions(self):
-        for width, height, position in [(1920,1080,'1350,510'), (1080,1920,'540,1300')]:
+        for width, height, position in [(1920,1080,'1350,510'), (1080,1920,'540,1300'), (1080,1440,'540,930'), (1440,1080,'1035,470')]:
             ass = render_burn_ass('1\n00:00:01,000 --> 00:00:02,000\n你好，世界！\n',width,height,'Source Han Serif SC',SubtitleStyle().model_dump())
             self.assertIn('{' + '\\pos(' + position + ')}你好世界', ass)
             self.assertNotIn('{{', ass)
+
+    def test_all_player_regions_fit_new_ratio_templates(self):
+        from backend.integrations.player import layout
+        from backend.integrations.video import VIDEO_DIMENSIONS
+        from backend.modules.contracts import SubtitlePreview
+        for orientation in ('3:4', '4:3'):
+            self.assertEqual(SubtitlePreview(orientation=orientation).orientation, orientation)
+            width, height = VIDEO_DIMENSIONS[orientation]
+            boxes = layout(width, height)
+            for key in ('cover', 'disc', 'caption', 'wave'):
+                x,y,w,*rest = boxes[key]
+                h = rest[0] if rest else w
+                self.assertGreaterEqual(x, 0)
+                self.assertGreaterEqual(y, 0)
+                self.assertLessEqual(x+w, width)
+                self.assertLessEqual(y+h, height)
+            self.assertLess(boxes['footer']+90, height)

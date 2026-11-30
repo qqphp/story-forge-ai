@@ -320,10 +320,10 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertEqual(cover.status_code, 201)
         self.assertEqual(cover.json()["image_sizes"], ["1:1", "16:9", "9:16"])
 
-    def test_cover_template_requires_both_video_cover_ratios(self):
+    def test_cover_template_requires_square_ratio(self):
         created = self.client.post("/api/prompts", json={"kind": "cover", "name": "缺少竖版", "text": "无文字、文学感", "image_sizes": ["16:9"]})
         self.assertEqual(created.status_code, 400)
-        self.assertIn("16:9 和 9:16", created.json()["detail"])
+        self.assertIn("1:1", created.json()["detail"])
 
     def test_cover_generation_uses_ratio_prompt_without_resolution_or_local_resize(self):
         image = Image.new("RGB", (73, 41), "navy")
@@ -1136,9 +1136,9 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertTrue(unrelated.exists())
         self.assertEqual(self.client.get(f"/api/workflows/{workflow_id}").status_code, 404)
 
-    def _completed_workflow(self, title: str) -> dict:
+    def _completed_workflow(self, title: str, **options) -> dict:
         with patch.object(main, "process_workflow"):
-            created = self.client.post("/api/workflows", json={"book_title": title})
+            created = self.client.post("/api/workflows", json={"book_title": title, **options})
         workflow_id = created.json()["id"]
 
         async def fake_llm(messages, *_args):
@@ -1373,6 +1373,23 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertIn("PlayResX: 1920", ass)
         self.assertIn("PlayResY: 1080", ass)
         self.assertNotIn(before["id"], main.REGENERATING_VIDEOS)
+
+    def test_video_regeneration_keeps_selected_ratios(self):
+        for ratios in (["3:4"], ["16:9", "9:16", "3:4", "4:3"]):
+            with self.subTest(ratios=ratios):
+                before = self._completed_workflow('多比例重生成', local_cover=True, video_ratios=ratios)
+                self.assertEqual([v['video_ratio'] for v in before['videos']], ratios)
+                self.assertEqual({c['image_ratio'] for c in before['covers']}, {'1:1', *ratios})
+                def encode(command, **kwargs):
+                    Path(command[-1]).write_bytes(b'regenerated')
+                    return type('Result', (), {'returncode':0,'stderr':b''})()
+                with patch.object(executor.subprocess, 'run', side_effect=encode):
+                    self.assertEqual(self.client.post(f"/api/workflows/{before['id']}/regenerate-video").status_code, 202)
+                after = self.client.get(f"/api/workflows/{before['id']}").json()
+                self.assertEqual(after['video_error'], '')
+                self.assertFalse(after['video_regenerating'])
+                self.assertEqual([v['video_ratio'] for v in after['videos']], ratios)
+                self.assertEqual(after['creation_params'], before['creation_params'])
 
     def test_second_orientation_failure_keeps_all_previous_assets(self):
         before = self._completed_workflow("第二版失败")

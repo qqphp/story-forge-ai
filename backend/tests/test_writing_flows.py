@@ -66,6 +66,36 @@ class WritingFlowTests(unittest.TestCase):
             self.assertEqual(len(snapshot["writing_prompts"]), 1)
             self.assertEqual(len(snapshot["voices"]), 1)
 
+    def test_video_ratios_cover_validation_defaults_and_batch_snapshot(self):
+        cover = self.client.post('/api/prompts', json={'kind':'cover','name':'仅方形','text':'方形封面','image_sizes':['1:1']})
+        self.assertEqual(cover.status_code, 201)
+        cover_id = cover.json()['id']
+        options = {'cover_prompt_ids':[cover_id], 'video_ratios':['3:4','4:3']}
+        for endpoint, books in (('/api/workflows', {'book_title':'测试'}), ('/api/workflows/batch', {'books':[{'book_title':'甲'},{'book_title':'乙'}]})):
+            for ratios in ([], ['1:1'], ['bad']):
+                self.assertEqual(self.client.post(endpoint, json={**books, **options, 'video_ratios':ratios}).status_code, 422)
+            response = self.client.post(endpoint, json={**books, **options})
+            self.assertEqual(response.status_code, 422)
+            self.assertIn('3:4、4:3', response.json()['detail'])
+        self.assertEqual(self.client.get('/api/workflows').json(), [])
+        self.assertEqual(self.client.put(f'/api/prompts/{cover_id}', json={'name':'四三封面','text':'封面','image_sizes':['1:1','3:4','4:3']}).status_code, 200)
+        main.init_db()
+        saved = next(t for t in self.client.get('/api/prompts').json() if t['id']==cover_id)
+        self.assertEqual(saved['image_sizes'], ['1:1','3:4','4:3'])
+        with patch.object(main, 'process_workflow', AsyncMock()), patch.object(main, 'process_workflows_parallel', AsyncMock()):
+            single = self.client.post('/api/workflows', json={'book_title':'单本', **options})
+            batch = self.client.post('/api/workflows/batch', json={'books':[{'book_title':'甲'},{'book_title':'乙'}], **options})
+            local = self.client.post('/api/workflows', json={'book_title':'本地', 'local_cover':True, 'video_ratios':['3:4']})
+        self.assertEqual(single.status_code, 202)
+        self.assertEqual(batch.status_code, 202)
+        self.assertEqual(local.status_code, 202)
+        for wid in [single.json()['id'], *[w['id'] for w in batch.json()['workflows']]]:
+            task = self.client.get(f'/api/workflows/{wid}').json()
+            self.assertEqual(task['video_ratios'], ['3:4','4:3'])
+            self.assertEqual(task['creation_params']['video_ratios'], ['3:4','4:3'])
+            self.assertEqual([task[k] for k in ('background_music_volume','background_music_fade_in','background_music_fade_out')], [.2,0,5])
+        self.assertEqual(self.client.get(f"/api/workflows/{local.json()['id']}").json()['video_ratios'], ['3:4'])
+
     def test_invalid_steps_cannot_replace_saved_flow(self):
         flow = self.flow()
         invalid = [[], [flow["steps"][0]] * 2,

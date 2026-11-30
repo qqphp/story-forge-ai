@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { API_BASE } from "@/app/lib/api";
-import type { AppSettings, SubtitleStyle } from "@/app/features/shared/types";
+import type { AppSettings, SubtitleStyle, VideoOrientation } from "@/app/features/shared/types";
 import { defaultSubtitleStyle } from "./defaults";
 import "./subtitle-settings.css";
 
@@ -9,7 +9,7 @@ type FontOption = { id: SubtitleStyle["font_id"]; name: string; family: string; 
 
 export function SubtitleSettings({ form, onChange, connected }: Props) {
   const style = form.subtitle_style || defaultSubtitleStyle();
-  const [orientation, setOrientation] = useState<"landscape" | "portrait">(form.video_orientation);
+  const [orientation, setOrientation] = useState<VideoOrientation>(form.video_orientation);
   const [fonts, setFonts] = useState<FontOption[]>([]);
   const [preview, setPreview] = useState("");
   const [loading, setLoading] = useState(false);
@@ -63,13 +63,13 @@ export function SubtitleSettings({ form, onChange, connected }: Props) {
         <label>字幕区内位置<select value={style.position} onChange={e => set("position", e.target.value as SubtitleStyle["position"])}><option value="top">顶部居中</option><option value="center">画面居中</option><option value="bottom">底部居中</option></select></label>
         {style.mode === "box" ? <><label>背景颜色<input type="color" value={style.background_color} onChange={e => set("background_color", e.target.value)}/></label><label>背景不透明度 · {Math.round(style.background_opacity * 100)}%<input type="range" min="0" max="1" step="0.05" value={style.background_opacity} onChange={e => set("background_opacity", Number(e.target.value))}/></label></> : <><label>描边颜色<input type="color" value={style.outline_color} onChange={e => set("outline_color", e.target.value)}/></label><label>描边粗细 · {style.outline_width}px<input type="range" min="0" max="8" step="1" value={style.outline_width} onChange={e => set("outline_width", Number(e.target.value))}/></label></>}
         <label>左右边距 · {style.margin_horizontal}px<input type="range" min="0" max="200" value={style.margin_horizontal} onChange={e => set("margin_horizontal", Number(e.target.value))}/></label>
-        <label>垂直边距 · {style.margin_vertical === null ? "自动" : `${style.margin_vertical}px`}<input type="range" min="0" max="300" value={style.margin_vertical ?? (orientation === "portrait" ? 154 : 65)} onChange={e => set("margin_vertical", Number(e.target.value))}/></label>
+        <label>垂直边距 · {style.margin_vertical === null ? "自动" : `${style.margin_vertical}px`}<input type="range" min="0" max="300" value={style.margin_vertical ?? ({portrait:154,landscape:65,"3:4":115,"4:3":65})[orientation]} onChange={e => set("margin_vertical", Number(e.target.value))}/></label>
       </div>
       <div className="subtitle-settings-footer"><button type="button" className="secondary" onClick={() => onChange({ ...form, subtitle_style: defaultSubtitleStyle() })}>恢复默认样式</button><p>内置字体均附开源授权，可离线商用。长句会自动分段；Inter 遇到中文时会回退到内置中文字体。</p></div>
     </div>
     <div className="subtitle-preview-panel" aria-busy={loading}>
-      <div className="subtitle-preview-toolbar"><b>烧录效果预览</b><select aria-label="预览画面比例" value={orientation} onChange={e => setOrientation(e.target.value as typeof orientation)}><option value="portrait">竖版 9:16</option><option value="landscape">横版 16:9</option></select></div>
-      <div className={`subtitle-preview-frame ${orientation}`}>{preview && <img src={preview} alt="使用当前字幕样式的播放器整体效果"/>}{!preview && <span>{connected ? "正在生成预览…" : "连接服务后显示预览"}</span>}</div>
+      <div className="subtitle-preview-toolbar"><b>烧录效果预览</b><select aria-label="预览画面比例" value={orientation} onChange={e => setOrientation(e.target.value as typeof orientation)}><option value="portrait">竖版 9:16</option><option value="landscape">横版 16:9</option><option value="3:4">竖版 3:4</option><option value="4:3">横版 4:3</option></select></div>
+      <div className={`subtitle-preview-frame ${orientation}`} style={{aspectRatio:orientation==="landscape"?"16 / 9":orientation==="portrait"?"9 / 16":orientation.replace(":", " / "),maxWidth:orientation==="3:4"?320:undefined}}>{preview && <img src={preview} alt="使用当前字幕样式的播放器整体效果"/>}{!preview && <span>{connected ? "正在生成预览…" : "连接服务后显示预览"}</span>}</div>
       <p aria-live="polite">{loading ? "正在更新预览…" : "由 FFmpeg 渲染，与视频使用相同字体和排版。"}</p>
       {error && <p role="alert" className="settings-error">{error}</p>}
     </div>

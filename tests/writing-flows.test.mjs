@@ -4,6 +4,24 @@ import { renderToStaticMarkup } from "react-dom/server";
 import test from "node:test";
 import { createServer } from "vite";
 
+test("video ratio picker supports multiple ratios and validates matching covers", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] } });
+  try {
+    const { VideoRatioPicker, videoRatioError } = await server.ssrLoadModule("/app/features/workflows/VideoRatioPicker.tsx");
+    const cover = { image_sizes: ["1:1", "16:9", "9:16"] };
+    const html = renderToStaticMarkup(createElement(VideoRatioPicker, { value: ["16:9", "9:16"], onChange() {}, cover, localCover: false }));
+    assert.equal((html.match(/type="checkbox"/g) || []).length, 4);
+    assert.equal((html.match(/checked=""/g) || []).length, 2);
+    assert.match(html, /3:4/);
+    assert.match(html, /4:3/);
+    assert.equal(videoRatioError(["16:9", "9:16"], cover, false), "");
+    assert.match(videoRatioError(["3:4", "4:3"], cover, false), /缺少比例：3:4、4:3/);
+    assert.equal(videoRatioError(["3:4", "4:3"], undefined, true), "");
+    assert.match(videoRatioError([], cover, true), /至少选择/);
+    assert.match(videoRatioError(["3:4"], undefined, false), /请选择封面/);
+  } finally { await server.close(); }
+});
+
 test("creation uses radios, publishing uses one save, and details show flow snapshots", async () => {
   const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] } });
   try {

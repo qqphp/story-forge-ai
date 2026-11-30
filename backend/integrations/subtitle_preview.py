@@ -23,7 +23,8 @@ def render_preview(value: SubtitlePreview) -> bytes:
             from backend.integrations.local_covers import render_local_cover
             cover = root / "cover.png"
             background_cover = root / "background.png"
-            render_local_cover(background_cover, "在阅读中遇见自己", "StoryForge", "16:9" if value.orientation == "landscape" else "9:16", 0)
+            ratio = {"landscape": "16:9", "portrait": "9:16"}.get(value.orientation, value.orientation)
+            render_local_cover(background_cover, "在阅读中遇见自己", "StoryForge", ratio, 0)
             render_local_cover(cover, "在阅读中遇见自己", "StoryForge", "1:1", 0)
             audio = root / "sample.wav"
             import wave, math, struct
