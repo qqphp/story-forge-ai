@@ -20,6 +20,7 @@ from backend.modules.workflows.content import demo_copy, generated_taxonomy
 from backend.modules.workflows.repository import finish_audio_regeneration
 from backend.integrations.video import probe_audio_duration, probe_video_metadata, video_encode_timeout, write_concat_manifest
 from backend.integrations.stock_video import natural_scenery_query
+from backend.integrations.subtitle_refinement import optimize_subtitles
 
 
 def cached_background_music(item: dict[str, Any], output_dir: Path) -> Path | None:
@@ -115,38 +116,37 @@ async def execute_workflow(
         if is_deleting(wid): return
         sources = await search_book(book, settings)
         writer = BroadcastWriter(llm, settings, book, lambda: is_deleting(wid), sources, item.get("singleton_prompts"))
-        analysis = await writer.research()
-        description = analysis.get("description") or f"《{title}》的阅读分享。"
-        save(wid, step=2, progress=24, payload_update={"description": description, "video_title": analysis.get("video_title") or (title if title.startswith("《") and title.endswith("》") else f"《{title}》")})
+        def save_book_info(analysis: dict[str, Any]) -> None:
+            save(wid, step=2, progress=24, payload_update={
+                "description": analysis.get("description") or f"《{title}》的阅读分享。",
+                "video_title": analysis.get("video_title") or (title if title.startswith("《") and title.endswith("》") else f"《{title}》"),
+            })
 
-        prompts = [p for p in item.get("writing_prompts", []) if p.get("enabled")] or [{"text": DEFAULT_WRITING_GUIDANCE}]
-        originals, polished = [], []
-        for i, prompt in enumerate(prompts):
-            if is_deleting(wid): return
-            if analysis:
-                raw, final, score = await writer.write(analysis, prompt)
-            else:
-                raw = final = demo_copy(title, author)
-                score = None
-            draft = {"id": f"draft-{i+1}", "prompt": prompt["text"], "prompt_name": prompt.get("name")}
-            originals.append({**draft, "text": raw})
-            polished.append({**draft, "text": final, "review_score": score})
-            save(wid, progress=24 + int(21 * len(polished) / len(prompts)))
+        prompt = next((p for p in item.get("writing_prompts", []) if p.get("enabled")), {"text": DEFAULT_WRITING_GUIDANCE})
+        raw, final, score = await writer.write({}, prompt, save_book_info)
+        analysis = writer.analysis
+        if final and not analysis:
+            analysis = await writer.metadata(final)
+            save_book_info(analysis)
+        if not final:
+            raw = final = demo_copy(title, author)
+            save_book_info({})
+        description = analysis.get("description") or f"《{title}》的阅读分享。"
+        draft = {"id": "draft-1", "prompt": prompt["text"], "prompt_name": prompt.get("name")}
+        originals = [{**draft, "text": raw}]
+        polished = [{**draft, "text": final, "review_score": score}]
 
         save(wid, step=BACKGROUND_MUSIC_STEP, progress=46, payload_update={"original_drafts": originals, "polished_drafts": polished})
         if is_deleting(wid): return
         music = await prepare_background_music(wid, item, output_dir, download_music, save)
         if is_deleting(wid): return
         save(wid, step=4, progress=48)
-        voices = item.get("voices") or settings.get("voices") or ["zh-CN-XiaoxiaoNeural"]
+        voice = (item.get("voices") or settings.get("voices") or ["zh-CN-XiaoxiaoNeural"])[0]
         speech_rate, audio_items = item.get("speech_rate", settings.get("speech_rate", 0)), []
-        for di, draft in enumerate(polished):
-            for vi, voice in enumerate(voices):
-                if is_deleting(wid): return
-                base = output_dir / f"draft-{di+1}-voice-{vi+1}"
-                audio = await make_narration(draft, voice, speech_rate, settings, base, item, music, speech, audio_extension)
-                if is_deleting(wid): return
-                audio_items.append(audio)
+        if is_deleting(wid): return
+        audio = await make_narration(polished[0], voice, speech_rate, settings, output_dir / "draft-1-voice-1", item, music, speech, audio_extension)
+        if is_deleting(wid): return
+        audio_items.append(audio)
         save(wid, step=5, progress=58, payload_update={"audio": audio_items})
 
         draft_text = {draft["id"]: draft["text"] for draft in polished}
@@ -155,6 +155,9 @@ async def execute_workflow(
             if is_deleting(wid): return
             narration = output_dir / _media_name(audio["original_url"])
             await asyncio.to_thread(generate_subtitles, narration, draft_text.get(audio["draft_id"], ""), subtitle_language(audio["voice"]))
+            if is_deleting(wid): return
+            await optimize_subtitles(narration, draft_text.get(audio["draft_id"], ""), settings, llm,
+                                     prompt=item.get("singleton_prompts", {}).get("subtitle_refinement"))
             if is_deleting(wid): return
             subtitle_items.append({
                 "draft_id": audio["draft_id"], "voice": audio["voice"],
@@ -165,7 +168,7 @@ async def execute_workflow(
             save(wid, progress=58 + int(10 * len(subtitle_items) / len(audio_items)), payload_update={"subtitles": subtitle_items})
         save(wid, step=6, progress=68, payload_update={"subtitles": subtitle_items})
 
-        share_text = "\n\n---\n\n".join(draft["text"] for draft in polished)
+        share_text = final
         taxonomy_raw = await llm([
             {"role": "system", "content": "你是中文内容运营编辑。根据给定书籍信息与分享稿生成内容分类。只输出严格JSON，不要Markdown：{\"tags\":[8个简短标签],\"topics\":[8个适合短视频平台的话题词]}。每项不带#，不含空格，不超过15个汉字，去重并与内容高度相关。"},
             {"role": "user", "content": f"书籍标题：{title}\n书籍简介：{description}\n分享稿：\n{share_text}"},
@@ -178,16 +181,15 @@ async def execute_workflow(
             covers = await asyncio.to_thread(generate_local_covers, output_dir, title, author)
             if is_deleting(wid): return
         else:
-            cover_prompts = [p for p in item.get("cover_prompts", []) if p.get("enabled")] or [{"text": "克制、文学感、适合短视频竖版", "enabled": True, "image_sizes": DEFAULT_IMAGE_SIZES}]
+            prompt = next((p for p in item.get("cover_prompts", []) if p.get("enabled")), {"text": "克制、文学感、适合短视频竖版", "image_sizes": DEFAULT_IMAGE_SIZES})
             covers, cover_index = [], 0
-            for prompt in cover_prompts:
-                for image_ratio in dict.fromkeys((prompt.get("image_sizes") or []) + DEFAULT_IMAGE_SIZES):
-                    if is_deleting(wid): return
-                    cover_index += 1
-                    path = output_dir / f"cover-{cover_index}.png"
-                    used_real_image, resolution = await generate_cover(path, title, author, description, prompt["text"], cover_index - 1, image_ratio, settings)
-                    if is_deleting(wid): return
-                    covers.append({"prompt_id": prompt.get("id"), "prompt_name": prompt.get("name", f"封面提示词 {cover_index}"), "prompt": prompt["text"], "image_ratio": image_ratio, "resolution": resolution, "url": f"/media/{item['output_dir']}/{path.name}", "provider": "openai_compatible" if used_real_image else "local"})
+            for image_ratio in dict.fromkeys((prompt.get("image_sizes") or []) + DEFAULT_IMAGE_SIZES):
+                if is_deleting(wid): return
+                cover_index += 1
+                path = output_dir / f"cover-{cover_index}.png"
+                used_real_image, resolution = await generate_cover(path, title, author, description, prompt["text"], cover_index - 1, image_ratio, settings)
+                if is_deleting(wid): return
+                covers.append({"prompt_id": prompt.get("id"), "prompt_name": prompt.get("name", f"封面提示词 {cover_index}"), "prompt": prompt["text"], "image_ratio": image_ratio, "resolution": resolution, "url": f"/media/{item['output_dir']}/{path.name}", "provider": "openai_compatible" if used_real_image else "local"})
         save(wid, step=8, progress=88, payload_update={"covers": covers})
 
         videos = await compose_videos(
@@ -391,7 +393,7 @@ async def compose_videos(
                 cues = json.loads(json_path.read_text(encoding="utf-8"))["segments"] if json_path.is_file() else parse_srt(original_srt.read_text(encoding="utf-8-sig"))
                 staged = output_dir / f"draft-subtitles-{index}-{batch}.wav"
                 created.append(staged.with_suffix(""))
-                paths = write_subtitle_files(staged, cues)
+                paths = write_subtitle_files(staged, cues, prepared=json_path.is_file())
                 replacement = {"draft_id": audio["draft_id"], "voice": audio["voice"], **{f"{key}_url": f"/media/{item['output_dir']}/{path.name}" for key, path in paths.items()}}
                 subtitle_items[:] = [track for track in subtitle_items if not (track.get("draft_id") == audio["draft_id"] and track.get("voice") == audio["voice"])] + [replacement]
             for orientation in ("landscape", "portrait"):
@@ -530,6 +532,7 @@ async def regenerate_workflow_audio(
     download_music: Callable[..., Any],
     generate_subtitles: Callable[[Path, str, str], dict[str, Path]],
     subtitle_language: Callable[[str], str],
+    llm: Callable[..., Any],
 ) -> None:
     """Publish the new narration, music, subtitles and settings together."""
     stamp = ""
@@ -538,6 +541,7 @@ async def regenerate_workflow_audio(
     try:
         with db() as conn:
             row = conn.execute("SELECT * FROM workflows WHERE id=?", (wid,)).fetchone()
+            subtitle_prompt = conn.execute("SELECT text FROM singleton_prompts WHERE kind='subtitle_refinement'").fetchone()
         if not row or is_deleting(wid):
             return
         item = workflow_row(row)
@@ -577,6 +581,10 @@ async def regenerate_workflow_audio(
                 return
             actual = output_dir / _media_name(audio["original_url"])
             await asyncio.to_thread(generate_subtitles, actual, draft.get("text", ""), subtitle_language(voice))
+            if is_deleting(wid):
+                return
+            await optimize_subtitles(actual, draft.get("text", ""), settings, llm,
+                                     prompt=subtitle_prompt["text"] if subtitle_prompt else None)
             if is_deleting(wid):
                 return
             subtitle_paths = {suffix: actual.with_suffix(suffix) for suffix in _SUBTITLE_SUFFIXES}

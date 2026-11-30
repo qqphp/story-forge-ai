@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import ContextManager
 
 from backend.modules.prompts.singletons import DEFAULT_SINGLETONS
-from backend.modules.workflows.broadcast import DEFAULT_WRITING_GUIDANCE, DEFAULT_WRITING_ID, PREVIOUS_WRITING_GUIDANCE, PROGRAM_NAME
+from backend.modules.workflows.broadcast import DEFAULT_WRITING_GUIDANCE, DEFAULT_WRITING_ID, PREVIOUS_WRITING_GUIDANCE, PROGRAM_NAME, writing_pipeline
 
 
 @contextmanager
@@ -55,7 +55,13 @@ def initialize_schema(db: Callable[[], ContextManager[sqlite3.Connection]]) -> N
             """
         )
         conn.execute("BEGIN IMMEDIATE")
-        conn.execute("CREATE TABLE IF NOT EXISTS singleton_prompts (kind TEXT PRIMARY KEY CHECK(kind IN ('book_description','video_title')), text TEXT NOT NULL)")
+        singleton_schema = "CREATE TABLE IF NOT EXISTS singleton_prompts (kind TEXT PRIMARY KEY CHECK(kind IN ('book_description','video_title','subtitle_refinement')), text TEXT NOT NULL)"
+        conn.execute(singleton_schema)
+        if "subtitle_refinement" not in conn.execute("SELECT sql FROM sqlite_master WHERE name='singleton_prompts'").fetchone()["sql"]:
+            conn.execute("ALTER TABLE singleton_prompts RENAME TO singleton_prompts_previous")
+            conn.execute(singleton_schema)
+            conn.execute("INSERT INTO singleton_prompts(kind,text) SELECT kind,text FROM singleton_prompts_previous")
+            conn.execute("DROP TABLE singleton_prompts_previous")
         conn.executemany("INSERT OR IGNORE INTO singleton_prompts(kind,text) VALUES(?,?)", DEFAULT_SINGLETONS.items())
         music_columns = {column["name"] for column in conn.execute("PRAGMA table_info(background_music)")}
         if "source_type" not in music_columns:
@@ -66,6 +72,8 @@ def initialize_schema(db: Callable[[], ContextManager[sqlite3.Connection]]) -> N
             conn.execute("ALTER TABLE background_music ADD COLUMN is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0,1))")
         conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS idx_music_single_default ON background_music(is_default) WHERE is_default=1")
         columns = {column["name"] for column in conn.execute("PRAGMA table_info(prompt_templates)")}
+        if "steps" not in columns:
+            conn.execute("ALTER TABLE prompt_templates ADD COLUMN steps TEXT")
         if "image_sizes" not in columns:
             conn.execute("ALTER TABLE prompt_templates ADD COLUMN image_sizes TEXT NOT NULL DEFAULT '[\"2:3\"]'")
         if conn.execute("SELECT COUNT(*) AS count FROM prompt_templates").fetchone()["count"] == 0:
@@ -89,6 +97,8 @@ def initialize_schema(db: Callable[[], ContextManager[sqlite3.Connection]]) -> N
         if conn.execute("PRAGMA user_version").fetchone()[0] < 3:
             conn.execute("UPDATE workflows SET step=step+1 WHERE step>=3")
             conn.execute("PRAGMA user_version=3")
+        conn.execute("UPDATE prompt_templates SET steps=? WHERE kind='writing' AND steps IS NULL",
+                     (json.dumps(writing_pipeline()["stages"], ensure_ascii=False),))
         legacy_size_ratios = {"1024x1024": "1:1", "2048x2048": "1:1", "1600x1200": "4:3", "1536x1024": "3:2", "2048x1152": "16:9", "3840x2160": "16:9", "2538x1080": "2.35:1", "1200x1600": "3:4", "1024x1536": "2:3", "2160x3840": "9:16"}
         for row in conn.execute("SELECT id,image_sizes FROM prompt_templates").fetchall():
             sizes = json.loads(row["image_sizes"])

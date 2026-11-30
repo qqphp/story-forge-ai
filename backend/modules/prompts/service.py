@@ -11,6 +11,7 @@ from fastapi import HTTPException
 
 from backend.modules.contracts import PromptTemplateCreate, PromptTemplateUpdate
 from backend.modules.serializers import prompt_template_row
+from backend.modules.workflows.broadcast import writing_pipeline
 
 
 def _require_video_cover_sizes(kind: str, image_sizes: list[str]) -> None:
@@ -35,9 +36,11 @@ def create_template(db: Callable[[], AbstractContextManager[Any]], value: Prompt
     _require_video_cover_sizes(value.kind, value.image_sizes)
     prompt_id, now = uuid.uuid4().hex[:12], int(time.time())
     with db() as conn:
-        conn.execute("INSERT INTO prompt_templates(id,kind,name,text,created_at,updated_at,image_sizes,duration_minutes) VALUES(?,?,?,?,?,?,?,?)",
+        steps = [step.model_dump() for step in value.steps] if value.steps is not None else writing_pipeline()["stages"]
+        conn.execute("INSERT INTO prompt_templates(id,kind,name,text,created_at,updated_at,image_sizes,duration_minutes,steps) VALUES(?,?,?,?,?,?,?,?,?)",
                      (prompt_id, value.kind, value.name.strip(), value.text.strip(), now, now, json.dumps(value.image_sizes),
-                      value.duration_minutes if value.kind == "writing" else None))
+                      value.duration_minutes if value.kind == "writing" else None,
+                      json.dumps(steps, ensure_ascii=False) if value.kind == "writing" else None))
         row = conn.execute("SELECT * FROM prompt_templates WHERE id=?", (prompt_id,)).fetchone()
     return prompt_template_row(row)
 
@@ -52,6 +55,9 @@ def update_template(db: Callable[[], AbstractContextManager[Any]], prompt_id: st
         conn.execute("UPDATE prompt_templates SET name=?,text=?,image_sizes=?,updated_at=?,duration_minutes=? WHERE id=?",
                      (value.name.strip(), value.text.strip(), json.dumps(value.image_sizes), int(time.time()),
                       duration if existing["kind"] == "writing" else None, prompt_id))
+        if existing["kind"] == "writing" and value.steps is not None:
+            conn.execute("UPDATE prompt_templates SET steps=? WHERE id=?",
+                         (json.dumps([step.model_dump() for step in value.steps], ensure_ascii=False), prompt_id))
         row = conn.execute("SELECT * FROM prompt_templates WHERE id=?", (prompt_id,)).fetchone()
     return prompt_template_row(row)
 

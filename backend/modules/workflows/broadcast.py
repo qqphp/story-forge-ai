@@ -58,8 +58,8 @@ STAGES = {
 def writing_pipeline() -> dict[str, Any]:
     return {
         "program_name": PROGRAM_NAME,
-        "stages": [{"id": key, "name": name, "description": description}
-                   for key, (name, description, _) in STAGES.items()],
+        "stages": [{"id": key, "name": name, "text": f"{EDITORIAL_RULES}\n\n{instructions}"}
+                   for key, (name, _, instructions) in STAGES.items()],
     }
 
 
@@ -76,22 +76,25 @@ class BroadcastWriter:
         self.book = book
         self.is_deleted = is_deleted
         self.sources = sources or []
-        self.singleton_prompts = DEFAULT_SINGLETONS | (singleton_prompts or {})
+        self.singleton_prompts = {kind: (singleton_prompts or {}).get(kind, DEFAULT_SINGLETONS[kind])
+                                  for kind in ("book_description", "video_title")}
+        self.steps = {step["id"]: step for step in writing_pipeline()["stages"]}
+        self.analysis: dict[str, Any] = {}
 
     async def _stage(self, key: str, data: dict[str, Any]) -> str:
         if self.is_deleted():
             raise WorkflowDeleted()
-        name, _, instructions = STAGES[key]
+        step = self.steps[key]
         result = await self.llm([
-            {"role": "system", "content": f"{EDITORIAL_RULES}\n\n{instructions}"},
+            {"role": "system", "content": step["text"]},
             {"role": "user", "content": json.dumps(data, ensure_ascii=False)},
         ], self.settings)
         if self.is_deleted():
             raise WorkflowDeleted()
-        if result is None and key == "research" and not (self.settings.get("text_api_key") and self.settings.get("model")):
+        if result is None and not (self.settings.get("text_api_key") and self.settings.get("model")):
             return ""
         if not isinstance(result, str) or not result.strip():
-            raise ValueError(f"{name}未返回内容")
+            raise ValueError(f"{step['name']}未返回内容")
         return result.strip()
 
     async def _object(self, key: str, data: dict[str, Any], fields: dict[str, type]) -> dict[str, Any]:
@@ -103,13 +106,14 @@ class BroadcastWriter:
         try:
             parsed = json.loads(value)
         except json.JSONDecodeError as exc:
-            raise ValueError(f"{STAGES[key][0]}未返回有效的 JSON") from exc
+            raise ValueError(f"{self.steps[key]['name']}未返回有效的 JSON") from exc
         if not isinstance(parsed, dict) or any(type(parsed.get(field)) is not kind for field, kind in fields.items()):
-            raise ValueError(f"{STAGES[key][0]}返回的字段不完整")
+            raise ValueError(f"{self.steps[key]['name']}返回的字段不完整")
         return parsed
 
-    async def research(self, feedback: dict[str, Any] | None = None) -> dict[str, Any]:
-        data: dict[str, Any] = {"book": self.book, "generation_preferences": self.singleton_prompts}
+    async def research(self, feedback: dict[str, Any] | None = None,
+                       context: dict[str, Any] | None = None) -> dict[str, Any]:
+        data: dict[str, Any] = {"book": self.book, "generation_preferences": self.singleton_prompts, **(context or {})}
         if self.sources:
             data["web_sources"] = self.sources
         if feedback:
@@ -130,7 +134,21 @@ class BroadcastWriter:
             raise ValueError("暂时无法识别这本书，请核对书名、作者或版本后重新制作。")
         raise ValueError("书籍研究返回的作品识别状态无效")
 
-    async def write(self, analysis: dict[str, Any], template: dict[str, Any]) -> tuple[str, str, int]:
+    async def metadata(self, script: str) -> dict[str, Any]:
+        self.steps["metadata"] = {"name": "简介与标题", "text":
+            '根据书籍信息与文稿生成简介和视频标题，遵守 generation_preferences。只输出 JSON：'
+            '{"description":"书籍简介","video_title":"视频标题"}。不得编造书籍内容。'}
+        result = await self._object("metadata", {"book": self.book, "script": script,
+                                    "generation_preferences": self.singleton_prompts},
+                                    {"description": str, "video_title": str})
+        if result and any(not result[key].strip() for key in ("description", "video_title")):
+            raise ValueError("未返回有效的简介或视频标题")
+        return result
+
+    async def write(self, analysis: dict[str, Any], template: dict[str, Any],
+                    on_research: Callable[[dict[str, Any]], None] | None = None) -> tuple[str, str, int | None]:
+        steps = template.get("steps") or writing_pipeline()["stages"]
+        self.steps = {step["id"]: step for step in steps}
         minutes = template.get("duration_minutes")
         target = (f"约 {minutes} 分钟，按每分钟 200～250 个中文字估算，目标 {minutes * 200}～{minutes * 250} 字。优先遵守本字段的时长。"
                   if minutes else "按模板明确指定的时长或字数。模板未指定时以 10～15 分钟、约 2200～3200 个中文字为目标。")
@@ -138,50 +156,81 @@ class BroadcastWriter:
         if template.get("id") == DEFAULT_WRITING_ID and preference == PREVIOUS_WRITING_GUIDANCE:
             preference = DEFAULT_WRITING_GUIDANCE
         brief = {"template_preferences": preference, "length_requirement": target}
-        outputs: dict[str, Any] = {"research": analysis}
-        steps = ("plan", "draft", "edit", "tts")
+        outputs: dict[str, Any] = {}
+        self.analysis = analysis
         inputs = {"plan": ("research",), "draft": ("research", "plan"), "edit": ("plan", "draft"), "tts": ("edit",)}
-        start = 0
-        feedback = {}
+        start, score = 0, None
+        feedback: dict[str, Any] = {}
         revised = False
+        if steps[0]["id"] != "research" and on_research:
+            on_research(analysis)
         while True:
-            research = outputs["research"]
-            book = {"book_title": self.book["book_title"], "author": self.book.get("author") or research["author"]}
-            material = {"description": research["description"] if not PRODUCTION_ASIDE.search(research["description"]) else "",
-                        "interpretations": [entry for entry in research["interpretations"]
-                                            if isinstance(entry, str) and not PRODUCTION_ASIDE.search(entry)],
-                        "evidence": [entry["point"] for entry in research["evidence"]
-                                     if isinstance(entry, dict) and isinstance(entry.get("point"), str)
-                                     and not PRODUCTION_ASIDE.search(entry["point"])]}
-            for key in steps[start:]:
-                data = {"book": book, **brief, **{name: material if name == "research" else outputs[name] for name in inputs[key]}}
+            for index in range(start, len(steps)):
+                key = steps[index]["id"]
+                if key == "research":
+                    self.analysis = await self.research(feedback, {**brief, "previous_steps": outputs})
+                    if not self.analysis:
+                        return "", "", None
+                    outputs[key] = self.analysis
+                    if on_research:
+                        on_research(self.analysis)
+                    continue
+                research = self.analysis
+                material = {"description": research.get("description", ""),
+                            "interpretations": [entry for entry in research.get("interpretations", [])
+                                                if isinstance(entry, str) and not PRODUCTION_ASIDE.search(entry)],
+                            "evidence": [entry["point"] for entry in research.get("evidence", [])
+                                         if isinstance(entry, dict) and isinstance(entry.get("point"), str)
+                                         and not PRODUCTION_ASIDE.search(entry["point"])]}
+                if PRODUCTION_ASIDE.search(material["description"]):
+                    material["description"] = ""
+                previous = {name: material if name == "research" else value for name, value in outputs.items()}
+                data = {"book": {**self.book, "author": self.book.get("author") or research.get("author", "")},
+                        **brief, "previous_steps": previous,
+                        **{name: previous[name] for name in inputs.get(key, ()) if name in previous}}
                 if feedback:
                     data["review_feedback"] = feedback
+                text_outputs = [value for name, value in outputs.items() if name not in ("research", "plan", "review")]
+                if key == "review":
+                    if not text_outputs:
+                        raise ValueError("质量审核前需要先生成文稿正文")
+                    script = text_outputs[-1]
+                    review = await self._object(key, {**data, "research": research, "web_sources": self.sources,
+                                               "plan": outputs.get("plan", {}), "script": script,
+                                               "script_characters": len("".join(script.split()))},
+                                               {"score": int, "critical_issues": list, "suggestions": list, "revision_stage": str})
+                    if not review:
+                        return "", "", None
+                    score = review["score"]
+                    if not 0 <= score <= 100:
+                        raise ValueError("质量审核的分数必须在 0 到 100 之间")
+                    draft_has_aside = PRODUCTION_ASIDE.search(outputs.get("draft", text_outputs[0]))
+                    if draft_has_aside or PRODUCTION_ASIDE.search(script):
+                        review["critical_issues"].append("播讲稿混入了查证过程或资料缺口说明，需要改写为可直接播出的正文")
+                        revision = review["revision_stage"]
+                        if revision not in ("research", "plan"):
+                            review["revision_stage"] = "draft" if draft_has_aside or revision == "draft" else "edit"
+                    if score >= REVIEW_MIN_SCORE and not review["critical_issues"]:
+                        continue
+                    if revised:
+                        details = "；".join(map(str, review["critical_issues"] or review["suggestions"]))
+                        raise ValueError(f"{template.get('name') or '分享稿'}质量审核未通过（{score} 分）。{details}")
+                    feedback = {"critical_issues": review["critical_issues"], "suggestions": review["suggestions"]}
+                    ids = [step["id"] for step in steps]
+                    revision = review["revision_stage"]
+                    start = ids.index(revision) if revision in ids[:index] else 0
+                    outputs = {step["id"]: outputs[step["id"]] for step in steps[:start] if step["id"] in outputs}
+                    revised = True
+                    break
                 if key == "plan":
-                    outputs[key] = await self._object(key, data, {"theme": str, "sections": list})
+                    value = await self._object(key, data, {"theme": str, "sections": list})
                 else:
-                    outputs[key] = await self._stage(key, data)
-            review = await self._object("review", {"book": self.book, **brief, "research": research, "web_sources": self.sources,
-                                                   "plan": outputs["plan"], "script": outputs["tts"],
-                                                   "script_characters": len("".join(outputs["tts"].split()))},
-                                        {"score": int, "critical_issues": list, "suggestions": list, "revision_stage": str})
-            score = review["score"]
-            if not 0 <= score <= 100:
-                raise ValueError("质量审核的分数必须在 0 到 100 之间")
-            draft_has_aside = PRODUCTION_ASIDE.search(outputs["draft"])
-            if draft_has_aside or PRODUCTION_ASIDE.search(outputs["tts"]):
-                review["critical_issues"].append("播讲稿混入了查证过程或资料缺口说明，需要改写为可直接播出的正文")
-                revision = review["revision_stage"]
-                if revision not in ("research", "plan"):
-                    review["revision_stage"] = "draft" if draft_has_aside or revision == "draft" else "edit"
-            if score >= REVIEW_MIN_SCORE and not review["critical_issues"]:
-                return outputs["draft"], outputs["tts"], score
-            feedback = {"critical_issues": review["critical_issues"], "suggestions": review["suggestions"]}
-            if revised:
-                details = "；".join(map(str, review["critical_issues"] or review["suggestions"]))
-                raise ValueError(f"{template.get('name') or '分享稿'}质量审核未通过（{score} 分）。{details}")
-            revision = review["revision_stage"]
-            if revision == "research":
-                outputs["research"] = await self.research(feedback)
-            start = steps.index(revision) if revision in steps else 0
-            revised = True
+                    value = await self._stage(key, data)
+                if not value:
+                    return "", "", None
+                outputs[key] = value
+            else:
+                texts = [value for key, value in outputs.items() if key not in ("research", "plan", "review")]
+                if not texts:
+                    raise ValueError("文稿生成流程没有产出正文")
+                return outputs.get("draft", texts[0]), texts[-1], score

@@ -833,7 +833,7 @@ class StoryForgeApiTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which(os.getenv("FFMPEG_PATH", "ffmpeg")) and shutil.which(os.getenv("FFPROBE_PATH", "ffprobe")), "FFmpeg and ffprobe are required")
     def test_local_music_drives_only_video_audio_and_refreshes_failed_link(self):
         music = self.client.post("/api/background-music", json={"name": "测试曲", "url": "https://music.example/bad.wav"}).json()
-        prompts = [p["id"] for p in self.client.get("/api/prompts").json() if p["kind"] == "writing"][:2]
+        prompts = [p["id"] for p in self.client.get("/api/prompts").json() if p["kind"] == "writing"][:1]
         options = {"background_music_id": music["id"], "writing_prompt_ids": prompts, "background_music_volume": .4}
         audio_inputs, subtitle_inputs, calls = [], [], []
         settings = {**main.DEFAULT_SETTINGS, "azure_speech_key": "speech-test", "voice_format": "riff-24khz-16bit-mono-pcm"}
@@ -886,12 +886,12 @@ class StoryForgeApiTests(unittest.TestCase):
             self.assertEqual(task["status"], "completed", task.get("error"))
             self.assertEqual(task["background_music_file"], "background-music.wav")
             self.assertEqual(task["creation_params"]["background_music"]["url"], "https://music.example/bad.wav")
-            self.assertEqual(len(task["audio"]), 2)
+            self.assertEqual(len(task["audio"]), 1)
             mixed = [folder / Path(audio["url"]).name for audio in task["audio"]]
             originals = [folder / Path(audio["original_url"]).name for audio in task["audio"]]
             self.assertEqual(subtitle_inputs, originals)
-            self.assertEqual(audio_inputs, [mixed[0], mixed[0], mixed[1], mixed[1]])
-            self.assertEqual(calls[:4], [("GET", "/bad.wav"), ("GET", "/good.wav"), ("POST", "/cognitiveservices/v1"), ("POST", "/cognitiveservices/v1")])
+            self.assertEqual(audio_inputs, [mixed[0], mixed[0]])
+            self.assertEqual(calls[:3], [("GET", "/bad.wav"), ("GET", "/good.wav"), ("POST", "/cognitiveservices/v1")])
             for original, with_music in zip(originals, mixed):
                 self.assertEqual(original.read_bytes(), pcm(1))
                 self.assertNotEqual(original.read_bytes(), with_music.read_bytes())
@@ -907,11 +907,11 @@ class StoryForgeApiTests(unittest.TestCase):
             regenerated = self.client.get(endpoint).json()
             self.assertEqual(regenerated["audio_error"], "")
             self.assertEqual(regenerated["videos"], task["videos"])
-            self.assertEqual(subtitle_inputs[-2:], [folder / Path(audio["original_url"]).name for audio in regenerated["audio"]])
+            self.assertEqual(subtitle_inputs[-1:], [folder / Path(audio["original_url"]).name for audio in regenerated["audio"]])
             self.assertTrue(all(not path.exists() for path in [*originals, *mixed]))
             self.assertEqual(self.client.post(endpoint + "/regenerate-video").status_code, 202)
             latest_mix = [folder / Path(audio["url"]).name for audio in regenerated["audio"]]
-            self.assertEqual(audio_inputs[-4:], [latest_mix[0], latest_mix[0], latest_mix[1], latest_mix[1]])
+            self.assertEqual(audio_inputs[-2:], [latest_mix[0], latest_mix[0]])
 
             batch = self.client.post("/api/workflows/batch", json={**options, "books": [{"book_title": "甲"}, {"book_title": "乙"}]}).json()
             for entry in batch["workflows"]:
@@ -952,7 +952,7 @@ class StoryForgeApiTests(unittest.TestCase):
             self.assertNotEqual(updated["background_music_file"], old_music.name)
             self.assertFalse(old_music.exists())
             self.assertTrue((folder / updated["background_music_file"]).is_file())
-            self.assertEqual(subtitle_inputs[-2:], [folder / Path(audio["original_url"]).name for audio in updated["audio"]])
+            self.assertEqual(subtitle_inputs[-1:], [folder / Path(audio["original_url"]).name for audio in updated["audio"]])
             self.assertTrue(all(audio["url"] != audio["original_url"] and audio["speech_rate"] == -15 for audio in updated["audio"]))
 
             self.assertEqual(self.client.post(regen, json={"voice": replacement["voice"], "background_music_volume": 0}).status_code, 202)
@@ -983,7 +983,7 @@ class StoryForgeApiTests(unittest.TestCase):
             self.assertTrue(all(audio["url"] == audio["original_url"] for audio in dry["audio"]))
             self.assertEqual(self.client.post(endpoint + "/regenerate-video").status_code, 202)
             dry_inputs = [folder / Path(audio["original_url"]).name for audio in dry["audio"]]
-            self.assertEqual(audio_inputs[-4:], [dry_inputs[0], dry_inputs[0], dry_inputs[1], dry_inputs[1]])
+            self.assertEqual(audio_inputs[-2:], [dry_inputs[0], dry_inputs[0]])
 
         logs = self.client.get("/api/request-logs?request_type=背景音乐下载").json()["items"]
         self.assertEqual(len(logs), 9)

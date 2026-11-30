@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 import backend.main as main
 from backend.modules.workflows.broadcast import BroadcastWriter
 from backend.modules.media.storage import with_video_paths
+from backend.modules.prompts.singletons import DEFAULT_SINGLETONS
 
 
 class PublishingTests(unittest.TestCase):
@@ -32,7 +33,7 @@ class PublishingTests(unittest.TestCase):
 
     def test_singletons_persist_and_validate(self):
         endpoint = "/api/prompts/singletons"
-        self.assertEqual(len(self.client.get(endpoint).json()), 2)
+        self.assertEqual(len(self.client.get(endpoint).json()), 3)
         self.assertEqual(self.client.put(endpoint + "/book_description", json={"text": "  新简介要求  "}).json()["text"], "新简介要求")
         main.init_db()
         prompts = {p["kind"]: p["text"] for p in self.client.get(endpoint).json()}
@@ -56,12 +57,44 @@ class PublishingTests(unittest.TestCase):
             self.assertEqual(task["singleton_prompts"]["video_title"], "新标题要求")
             self.assertEqual(task["creation_params"]["book_title"], item["book_title"])
 
+    def test_legacy_general_prompt_table_migrates_without_changing_saved_values(self):
+        task = self.create()
+        with main.db() as conn:
+            conn.execute("DROP TABLE singleton_prompts")
+            conn.execute("CREATE TABLE singleton_prompts (kind TEXT PRIMARY KEY CHECK(kind IN ('book_description','video_title')), text TEXT NOT NULL)")
+            conn.executemany("INSERT INTO singleton_prompts VALUES(?,?)", [("book_description", "我的简介要求"), ("video_title", "我的标题要求")])
+        main.init_db()
+        main.init_db()
+        values = {item["kind"]: item["text"] for item in self.client.get("/api/prompts/singletons").json()}
+        self.assertEqual(values, {"book_description": "我的简介要求", "video_title": "我的标题要求",
+                                  "subtitle_refinement": DEFAULT_SINGLETONS["subtitle_refinement"]})
+        self.assertEqual(self.client.get(f"/api/workflows/{task['id']}").json()["singleton_prompts"], task["singleton_prompts"])
+
+    def test_three_general_prompts_save_atomically_and_new_workflows_snapshot_subtitle_prompt(self):
+        endpoint = "/api/prompts/singletons"
+        before = self.create()
+        value = {kind: {"text": f"我的 {kind} 提示词"} for kind in DEFAULT_SINGLETONS}
+        failed = self.client.put(endpoint, json={**value, "subtitle_refinement": {"text": "  "}})
+        self.assertEqual(failed.status_code, 422)
+        self.assertEqual({item["kind"]: item["text"] for item in self.client.get(endpoint).json()}, DEFAULT_SINGLETONS)
+        response = self.client.put(endpoint, json=value)
+        self.assertEqual(response.status_code, 200)
+        saved = {item["kind"]: item["text"] for item in response.json()}
+        self.assertEqual(saved, {kind: item["text"] for kind, item in value.items()})
+        self.assertEqual(self.create()["singleton_prompts"]["subtitle_refinement"], value["subtitle_refinement"]["text"])
+        self.assertEqual(self.client.get(f"/api/workflows/{before['id']}").json()["singleton_prompts"], before["singleton_prompts"])
+        legacy = {kind: value[kind] for kind in ("book_description", "video_title")}
+        self.assertEqual(self.client.put(endpoint, json=legacy).status_code, 200)
+        self.assertEqual({item["kind"]: item["text"] for item in self.client.get(endpoint).json()}, saved)
+
     def test_research_uses_snapshots_and_requires_metadata(self):
         response = {"match_status": "identified", "author": "作者", "description": "简介", "video_title": "标题", "evidence": [], "interpretations": [], "unknowns": []}
         llm = AsyncMock(return_value=json.dumps(response))
-        writer = BroadcastWriter(llm, {}, {"book_title": "书"}, lambda: False, singleton_prompts={"video_title": "指定标题要求"})
+        writer = BroadcastWriter(llm, {}, {"book_title": "书"}, lambda: False,
+                                 singleton_prompts={"video_title": "指定标题要求", "subtitle_refinement": "字幕专用规则不用于书籍研究"})
         self.assertEqual(asyncio.run(writer.research())["video_title"], "标题")
         self.assertIn("指定标题要求", llm.call_args.args[0][1]["content"])
+        self.assertNotIn("字幕专用规则", llm.call_args.args[0][1]["content"])
         for key in ("description", "video_title"):
             llm.return_value = json.dumps({**response, key: " "})
             with self.assertRaises(ValueError):

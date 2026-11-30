@@ -17,8 +17,8 @@ class PromptItem(BaseModel):
 
 class WorkflowOptions(BaseModel):
     local_cover: bool = False
-    writing_prompt_ids: list[str] = Field(default_factory=list)
-    cover_prompt_ids: list[str] = Field(default_factory=list)
+    writing_prompt_ids: list[str] = Field(default_factory=list, max_length=1)
+    cover_prompt_ids: list[str] = Field(default_factory=list, max_length=1)
     voice: str = Field(default="zh-CN-XiaoxiaoNeural", min_length=1, max_length=120)
     speech_rate: int = Field(default=0, ge=-50, le=100)
     speech_style: str = Field(default="", max_length=80, pattern=r"^[a-zA-Z0-9_-]*$")
@@ -76,11 +76,36 @@ DEFAULT_IMAGE_SIZES = ["1:1", "16:9", "9:16"]
 IMAGE_SIZES = {"1:1", "4:5", "2:3", "3:4", "9:16", "6:7", "1.91:1", "2.35:1", "3:2", "4:3", "16:9"}
 
 
+class WritingStep(BaseModel):
+    id: str = Field(min_length=1, max_length=80, pattern=r"^[a-zA-Z0-9_-]+$")
+    name: str = Field(min_length=1, max_length=80)
+    text: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
+
+    @field_validator("name", "text", mode="before")
+    @classmethod
+    def trim_text(cls, value: object) -> object:
+        return value.strip() if isinstance(value, str) else value
+
+
+def validate_writing_steps(steps: list[WritingStep] | None) -> list[WritingStep] | None:
+    if steps is not None:
+        ids = [step.id for step in steps]
+        if len(set(ids)) != len(ids):
+            raise ValueError("流程步骤 ID 不能重复")
+        if not any(key not in ("research", "plan", "review") for key in ids):
+            raise ValueError("流程至少需要一个生成正文的步骤")
+        if "review" in ids and ids[-1] != "review":
+            raise ValueError("质量审核应放在流程最后")
+    return steps
+
+
 class PromptTemplateCreate(BaseModel):
     kind: str = Field(pattern="^(writing|cover)$")
     name: str = Field(min_length=1, max_length=80)
     text: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
     duration_minutes: int | None = Field(default=None, ge=1, le=60)
+    steps: list[WritingStep] | None = Field(default=None, min_length=1, max_length=30)
+    _validate_steps = field_validator("steps")(validate_writing_steps)
     image_sizes: list[str] = Field(default_factory=lambda: list(DEFAULT_IMAGE_SIZES), max_length=len(IMAGE_SIZES))
 
     @field_validator("image_sizes")
@@ -96,6 +121,8 @@ class PromptTemplateUpdate(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     text: str = Field(min_length=1, max_length=MAX_PROMPT_LENGTH)
     duration_minutes: int | None = Field(default=None, ge=1, le=60)
+    steps: list[WritingStep] | None = Field(default=None, min_length=1, max_length=30)
+    _validate_steps = field_validator("steps")(validate_writing_steps)
     image_sizes: list[str] = Field(default_factory=lambda: list(DEFAULT_IMAGE_SIZES), max_length=len(IMAGE_SIZES))
 
     @field_validator("image_sizes")

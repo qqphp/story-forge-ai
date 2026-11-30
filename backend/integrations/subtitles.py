@@ -138,9 +138,9 @@ def prepare_cues(cues: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return normalize_cues(result)
 
 
-def write_subtitle_files(audio_path: Path, cues: list[dict[str, Any]]) -> dict[str, Path]:
+def write_subtitle_files(audio_path: Path, cues: list[dict[str, Any]], *, prepared: bool = False) -> dict[str, Path]:
     """Write srt, txt and json next to the narration file."""
-    cues = prepare_cues(cues)
+    cues = normalize_cues(cues) if prepared else prepare_cues(cues)
     targets = {
         "srt": audio_path.with_suffix(".srt"),
         "txt": audio_path.with_suffix(".txt"),

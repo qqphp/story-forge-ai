@@ -8,6 +8,7 @@ from typing import Any
 def prompt_template_row(row: sqlite3.Row) -> dict[str, Any]:
     result = dict(row)
     result["image_sizes"] = json.loads(result["image_sizes"])
+    result["steps"] = json.loads(result["steps"]) if result.get("steps") else None
     return result
 
 

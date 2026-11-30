@@ -32,7 +32,7 @@ export function WorkflowDetails({task}:{task:Workflow}) {
       {!task.creation_params&&<p className="history-note">此作品为历史记录，部分参数可能未保存。以下展示当前保存值。</p>}
       <dl className="creation-grid">{rows.map(([label,text])=><div key={label}><dt>{label}</dt><dd>{text}</dd></div>)}</dl>
       {([['writing_prompts','分享稿提示词'],['cover_prompts','封面提示词']] as const).map(([key,label])=><div className="creation-prompts" key={key}><h4>{label}</h4>
-        {params[key]?.length?params[key]?.map(prompt=><details key={prompt.id}><summary>{prompt.name}{prompt.duration_minutes?` · ${prompt.duration_minutes} 分钟`:""}{key==="cover_prompts"&&prompt.image_sizes?.length?` · ${prompt.image_sizes.join("、")}`:""}</summary><p>{prompt.text}</p></details>):<p>未记录</p>}
+        {params[key]?.length?params[key]?.map(prompt=><details key={prompt.id}><summary>{prompt.name}{prompt.duration_minutes?` · ${prompt.duration_minutes} 分钟`:""}{key==="cover_prompts"&&prompt.image_sizes?.length?` · ${prompt.image_sizes.join("、")}`:""}</summary><p>{prompt.text}</p>{prompt.steps?.map((step,index)=><details key={step.id}><summary>{index+1}. {step.name}</summary><p>{step.text}</p></details>)}</details>):<p>未记录</p>}
       </div>)}
     </section>
     <section className="result-section turbopush-details"><h3>TurboPush</h3><p className="history-note">多平台内容发布工具 · 每条视频单独复制 JSON</p>

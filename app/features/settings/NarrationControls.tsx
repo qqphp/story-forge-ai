@@ -34,7 +34,7 @@ export function NarrationControls({voices,voiceNames=[],voice,rate,style,role,fi
           {definition?.options.map(option=><option key={option.value} value={option.value}>{option.label}（{option.count}）</option>)}
         </select></label>;
       })}
-      <button type="button" className="secondary" disabled={disabled||!active} onClick={()=>onFilters(emptyNarrationFilters())}>重置筛选</button>
+      <button type="button" className="secondary compact-button" disabled={disabled||!active} onClick={()=>onFilters(emptyNarrationFilters())}>重置筛选</button>
     </div>
     <div className="workflow-speech-grid">
       <VoiceControl label={label} voices={names} value={voice} disabled={disabled} onChange={next=>{onVoice(next);onStyle("");onRole("");}}/>

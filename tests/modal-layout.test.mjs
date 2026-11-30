@@ -175,7 +175,7 @@ test("configuration and request logs use standalone sidebar pages", () => {
 test("prompt library tabs share one row with a single-column mobile editor", () => {
   assert.match(page, /className="settings-tabs prompt-tabs"/);
   assert.match(page, /<span aria-hidden="true">文<\/span>/);
-  assert.match(page, /<small>查看生成流程，调整节目模板<\/small>/);
+  assert.match(page, /<small>管理文稿生成流程与步骤提示词<\/small>/);
   assert.match(page, /<span aria-hidden="true">画<\/span>/);
   assert.match(page, /<small>定义封面风格、构图与色彩<\/small>/);
   assert.match(css, /\.config-page \.library-layout\{grid-template-columns:minmax\(0,1fr\)/);

@@ -34,14 +34,18 @@ def create_workflow(
         writing_ids = options.writing_prompt_ids
         cover_ids = options.cover_prompt_ids
         writing_rows = conn.execute(
-            f"SELECT id,name,text,duration_minutes FROM prompt_templates WHERE kind='writing' AND id IN ({','.join('?' for _ in writing_ids)})" if writing_ids else
-            "SELECT id,name,text,duration_minutes FROM prompt_templates WHERE kind='writing' ORDER BY id<>?, created_at, name LIMIT 1",
+            f"SELECT id,name,text,duration_minutes,steps FROM prompt_templates WHERE kind='writing' AND id IN ({','.join('?' for _ in writing_ids)})" if writing_ids else
+            "SELECT id,name,text,duration_minutes,steps FROM prompt_templates WHERE kind='writing' ORDER BY id<>?, created_at, name LIMIT 1",
             writing_ids or [DEFAULT_WRITING_ID],
         ).fetchall()
+        if not writing_rows:
+            raise HTTPException(422, "选择的文稿生成流程不存在，请先添加流程")
         cover_rows = conn.execute(
             f"SELECT id,name,text,image_sizes FROM prompt_templates WHERE kind='cover' AND id IN ({','.join('?' for _ in cover_ids)})" if cover_ids else
             "SELECT id,name,text,image_sizes FROM prompt_templates WHERE kind='cover' ORDER BY created_at LIMIT 1", cover_ids
         ).fetchall()
+        if cover_ids and not options.local_cover and not cover_rows:
+            raise HTTPException(422, "选择的封面提示词不存在，请先添加模板")
         music_row = conn.execute("SELECT id,name,url,category,source_type,original_filename FROM background_music WHERE id=?", (options.background_music_id,)).fetchone() if options.background_music_id else None
         if "background_music_id" not in options.model_fields_set:
             music_row = conn.execute("SELECT id,name,url,category,source_type,original_filename FROM background_music WHERE is_default=1").fetchone()
@@ -49,7 +53,7 @@ def create_workflow(
             raise HTTPException(422, "选择的背景音乐不存在")
     output_dir, _ = create_media_dir()
     payload = {"output_dir": output_dir, "local_cover": options.local_cover,
-               "writing_prompts": [{**dict(row), "enabled": True} for row in writing_rows],
+               "writing_prompts": [{**dict(row), "steps": json.loads(row["steps"]), "enabled": True} for row in writing_rows],
                "cover_prompts": [{"id": r["id"], "name": r["name"], "text": r["text"], "image_sizes": json.loads(r["image_sizes"]), "enabled": True} for r in cover_rows],
                "voices": [options.voice], "speech_rate": effective_speech_rate(options.voice, options.speech_rate),
                "speech_style": options.speech_style, "speech_role": options.speech_role,

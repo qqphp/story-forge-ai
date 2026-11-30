@@ -1,4 +1,5 @@
 export type VoiceFilters = { language: string; locale: string; scenario: string; personality: string };
+export type WritingStep = { id: string; name: string; text: string };
 export type PromptTemplate = {
   id: string;
   kind: "writing" | "cover";
@@ -6,9 +7,10 @@ export type PromptTemplate = {
   text: string;
   duration_minutes?: number | null;
   image_sizes?: string[];
+  steps?: WritingStep[] | null;
 };
 
-export type SingletonPromptKind = "book_description" | "video_title";
+export type SingletonPromptKind = "book_description" | "video_title" | "subtitle_refinement";
 export type CreationParams = {
   book_title?: string; author?: string; edition?: string; local_cover?: boolean;
   writing_prompts?: PromptTemplate[]; cover_prompts?: PromptTemplate[];

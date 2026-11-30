@@ -26,7 +26,7 @@ from backend.modules.media.storage import (
     create_workflow_media_dir as create_media_directory,
     workflow_media_dir as resolve_media_directory,
 )
-from backend.modules.prompts.singletons import SingletonPromptUpdate, list_singletons, update_singleton
+from backend.modules.prompts.singletons import SingletonPromptUpdate, SingletonPromptsUpdate, list_singletons, update_singleton, update_singletons
 from backend.modules.media.storage import with_video_paths
 from backend.modules.prompts.service import create_template, delete_template, list_templates, update_template
 from backend.modules.media.music import (
@@ -252,6 +252,7 @@ async def process_audio_regeneration(wid: str) -> None:
         is_deleting=DELETING_WORKFLOWS.__contains__, regenerating=REGENERATING_AUDIO,
         speech=speech, audio_extension=audio_extension, download_music=fetch_workflow_music,
         generate_subtitles=generate_subtitles, subtitle_language=subtitle_language,
+        llm=llm,
     )
 
 
@@ -547,6 +548,11 @@ def singleton_prompts_list():
 @app.put("/api/prompts/singletons/{kind}")
 def singleton_prompt_update(kind: str, value: SingletonPromptUpdate):
     return update_singleton(db, kind, value)
+
+
+@app.put("/api/prompts/singletons")
+def singleton_prompts_update(value: SingletonPromptsUpdate):
+    return update_singletons(db, value)
 
 
 @app.get("/api/prompts/writing-pipeline")
