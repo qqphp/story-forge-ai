@@ -465,7 +465,7 @@ function VideoSettingsPage({connected,onSaved}:{connected:boolean;onSaved:()=>vo
         <label className="background-overlay-toggle background-blur-toggle"><input type="checkbox" disabled={!localBackgroundEffects} checked={form.background_blur_enabled} onChange={e=>setForm({...form,background_blur_enabled:e.target.checked})}/><span><b>启用背景虚化</b><small>虚化本地封面背景，封面、唱片和字幕保持清晰</small></span><i>{!localBackgroundEffects?"仅本地生效":form.background_blur_enabled?"已开启":"已关闭"}</i></label>
         <label className="background-overlay-slider" htmlFor="background-blur-strength"><span>虚化强度 <b>{form.background_blur_strength}%</b></span><input id="background-blur-strength" type="range" min="0" max="100" step="1" disabled={!localBackgroundEffects||!form.background_blur_enabled} value={form.background_blur_strength} onChange={e=>setForm({...form,background_blur_strength:Number(e.target.value)})}/><small>0% 不虚化 · 100% 最强虚化；可与背景暗罩独立使用，保存视频设置后生效</small></label>
       </div>
-      <div className="settings-block"><h3>视频生成比例</h3><p>在创作工作台选择要生成的视频比例：16:9 输出 1920 × 1080，9:16 输出 1080 × 1920，3:4 输出 1080 × 1440，4:3 输出 1440 × 1080，分别适配背景、书封、唱片及字幕位置。</p></div>
+      <div className="settings-block"><h3>视频生成比例</h3><p>温暖书房构图将书封与唱片整体居中，字幕、细频谱和进度条沿中轴排列。在创作工作台选择要生成的视频比例：16:9 输出 1920 × 1080，9:16 输出 1080 × 1920，3:4 输出 1080 × 1440，4:3 输出 1440 × 1080，分别适配背景、书封、唱片及字幕位置。</p></div>
 
       <div className="settings-block"><h3>生成方式</h3><div className="video-option-grid">
         <label className={form.video_generation_method==="local"?"selected":""}><input type="radio" name="video-method" checked={form.video_generation_method==="local"} onChange={()=>setForm({...form,video_generation_method:"local"})}/><span><b>本地生成</b><small>对应方向封面背景、书封唱片与音频频谱</small></span></label>

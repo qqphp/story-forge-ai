@@ -409,6 +409,9 @@ async def compose_videos(
                 cover = output_dir / _media_name(group["1:1"]["url"])
                 background_cover = output_dir / _media_name(group[ratio]["url"])
                 narration = output_dir / _media_name(str(audio["url"]))
+                spectrum_audio = output_dir / _media_name(str(audio.get("original_url") or audio["url"]))
+                if not spectrum_audio.is_file():
+                    spectrum_audio = narration
                 out = output_dir / name
                 created.append(out.with_suffix(""))
                 subtitles = subtitle_file_for_audio(output_dir, audio, subtitle_items) if settings.get("burn_subtitles") else None
@@ -418,7 +421,7 @@ async def compose_videos(
                 try:
                     result = await asyncio.to_thread(
                         subprocess.run,
-                        player_command(ffmpeg, cover, narration, out, background_cover=background_cover, record_label_image_id=settings.get("record_label_image_id"), duration=narration_duration, background_overlay_enabled=settings.get("background_overlay_enabled", True), background_overlay_opacity=settings.get("background_overlay_opacity", .25), background_blur_enabled=settings.get("background_blur_enabled", False), background_blur_strength=settings.get("background_blur_strength", 20), orientation=orientation, stock_manifest=stock_manifest, subtitles=subtitles, subtitle_style=settings.get("subtitle_style")),
+                        player_command(ffmpeg, cover, narration, out, spectrum_audio=spectrum_audio, background_cover=background_cover, record_label_image_id=settings.get("record_label_image_id"), duration=narration_duration, background_overlay_enabled=settings.get("background_overlay_enabled", True), background_overlay_opacity=settings.get("background_overlay_opacity", .25), background_blur_enabled=settings.get("background_blur_enabled", False), background_blur_strength=settings.get("background_blur_strength", 20), orientation=orientation, stock_manifest=stock_manifest, subtitles=subtitles, subtitle_style=settings.get("subtitle_style")),
                         capture_output=True,
                         timeout=video_encode_timeout(narration_duration),
                     )

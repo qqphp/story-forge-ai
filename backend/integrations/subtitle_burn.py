@@ -125,6 +125,8 @@ def wrap_subtitle_text(text: str, max_units: float) -> list[str]:
                 lines.append(rest)
                 break
             cut = _break_index(rest, max_units)
+            if 0 < text_units(rest[cut:]) < max_units * .4:
+                cut = _break_index(rest, text_units(rest) / 2)
             lines.append(rest[:cut].strip())
             rest = rest[cut:].strip()
     return lines or [text.strip()]

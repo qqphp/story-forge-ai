@@ -53,7 +53,7 @@ class SubtitleBurnTests(unittest.TestCase):
         self.assertIn("PlayResY: 1920", ass)
         self.assertIn(f"Source Han Serif SC,52,{WHITE}", ass)
         self.assertIn("&HFF000000,0,0,0,0,100,100,0,0,1,", ass)
-        self.assertIn("Dialogue: 0,0:00:00.00,0:00:01.20,Default,,0,0,0,,{\\pos(540,1300)}你好字幕", ass)
+        self.assertIn("Dialogue: 0,0:00:00.00,0:00:01.20,Default,,0,0,0,,{\\pos(540,1290)}你好字幕", ass)
         self.assertIn(r"第一行\N第二行", ass)
 
     def test_portrait_caption_wraps_inside_the_frame_and_continues_on_the_next_cue(self):

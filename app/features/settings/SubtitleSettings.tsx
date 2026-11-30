@@ -53,7 +53,7 @@ export function SubtitleSettings({ form, onChange, connected }: Props) {
   return <section className="subtitle-settings settings-pane">
     <div className="subtitle-style-controls">
       <label className={`subtitle-burn-option${form.burn_subtitles ? " selected" : ""}`} htmlFor="subtitle-burn-enabled"><input id="subtitle-burn-enabled" type="checkbox" checked={form.burn_subtitles} onChange={e => onChange({ ...form, burn_subtitles: e.target.checked })}/><span><b>烧录字幕</b><small>将字幕直接渲染到生成的视频画面中</small></span><i>{form.burn_subtitles ? "已开启" : "已关闭"}</i></label>
-      <p className="subtitle-settings-intro">以下样式用于新制作及重新合成的视频，字幕文件统一去除句读标点，保留数字和英文词内符号。</p>
+      <p className="subtitle-settings-intro">预览与成片共用温暖书房布局，字幕在主体下方居中显示。以下样式用于新制作及重新合成的视频，字幕文件统一去除句读标点，保留数字和英文词内符号。</p>
       <div className="subtitle-section-heading"><div><b>字幕样式</b><small>调整字体、位置与背景表现</small></div><span>最多显示两行</span></div>
       <div className="subtitle-control-grid">
         <label>字体<select value={style.font_id} onChange={e => set("font_id", e.target.value as SubtitleStyle["font_id"])}>{fonts.length ? [...new Set(fonts.map(f=>f.category))].map(category=><optgroup key={category} label={category}>{fonts.filter(f=>f.category===category).map(font=><option key={font.id} value={font.id}>{font.name} · {font.family}</option>)}</optgroup>) : <option value={style.font_id}>正在加载字体…</option>}</select></label>
