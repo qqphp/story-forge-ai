@@ -122,6 +122,7 @@ class WorkflowSubtitleIntegrationTests(unittest.TestCase):
             return target
 
         def subtitles(path, text, language):
+            self.assertNotIn("<break", text)
             return write_subtitle_files(path, [{"start": 0, "end": 1, "text": "字幕"}])
 
         with patch.object(main, "get_settings", return_value=main.DEFAULT_SETTINGS), \
@@ -130,6 +131,7 @@ class WorkflowSubtitleIntegrationTests(unittest.TestCase):
              patch.object(main, "speech", side_effect=speech), \
              patch.object(main, "generate_subtitles", side_effect=subtitles), \
              patch.object(main, "generate_cover", AsyncMock(side_effect=RuntimeError("已验证字幕阶段"))), \
+             patch.object(executor, "demo_copy", return_value='之前。<break time="350ms"/>之后。'), \
              patch.object(executor, "optimize_subtitles", AsyncMock(return_value=True)) as optimize, \
              patch.object(executor, "generate_chapters", AsyncMock(return_value=[{'title':'开篇','start':0}])) as chapters:
             asyncio.run(main.process_workflow(wid))
@@ -138,6 +140,7 @@ class WorkflowSubtitleIntegrationTests(unittest.TestCase):
             self.assertEqual(optimize.await_args.args[0].name, Path(task["audio"][0]["original_url"]).name)
             self.assertIs(optimize.await_args.args[3], main.llm)
             self.assertEqual(optimize.await_args.kwargs["prompt"], DEFAULT_SINGLETONS["subtitle_refinement"])
+            self.assertEqual(optimize.await_args.args[1], "之前。之后。")
             chapters.assert_awaited_once()
             self.assertEqual(chapters.await_args.kwargs['prompt'],DEFAULT_SINGLETONS['chapter_generation'])
             self.client.put("/api/prompts/singletons/subtitle_refinement", json={"text": "重新生成时使用最新断句要求"})
@@ -151,6 +154,7 @@ class WorkflowSubtitleIntegrationTests(unittest.TestCase):
             self.assertEqual(updated["audio_error"], "")
             self.assertEqual(optimize.await_args.args[0].name, Path(updated["audio"][0]["original_url"]).name)
             self.assertEqual(optimize.await_args.kwargs["prompt"], "重新生成时使用最新断句要求")
+            self.assertEqual(optimize.await_args.args[1], "之前。之后。")
             self.assertEqual(updated["singleton_prompts"]["subtitle_refinement"], DEFAULT_SINGLETONS["subtitle_refinement"])
             chapters.assert_awaited_once()
             self.assertEqual(chapters.await_args.kwargs['prompt'],'重新生成时使用最新章节要求')

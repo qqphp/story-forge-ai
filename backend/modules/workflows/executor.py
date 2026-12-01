@@ -13,7 +13,7 @@ from typing import Any
 
 from backend.modules.contracts import DEFAULT_IMAGE_SIZES
 from backend.integrations.local_covers import generate_local_covers
-from backend.integrations.speech import effective_speech_rate, mix_background_music, mixable_voice_format
+from backend.integrations.speech import effective_speech_rate, mix_background_music, mixable_voice_format, narration_text
 from backend.modules.workflows.application import BACKGROUND_MUSIC_STEP
 from backend.modules.workflows.broadcast import BroadcastWriter, DEFAULT_WRITING_GUIDANCE, WorkflowDeleted
 from backend.modules.workflows.content import demo_copy, generated_taxonomy
@@ -150,7 +150,7 @@ async def execute_workflow(
         audio_items.append(audio)
         save(wid, step=5, progress=58, payload_update={"audio": audio_items})
 
-        draft_text = {draft["id"]: draft["text"] for draft in polished}
+        draft_text = {draft["id"]: narration_text(draft["text"]) for draft in polished}
         subtitle_items = []
         for audio in audio_items:
             if is_deleting(wid): return
@@ -595,10 +595,11 @@ async def regenerate_workflow_audio(
             if is_deleting(wid):
                 return
             actual = output_dir / _media_name(audio["original_url"])
-            await asyncio.to_thread(generate_subtitles, actual, draft.get("text", ""), subtitle_language(voice))
+            script = narration_text(draft.get("text", ""))
+            await asyncio.to_thread(generate_subtitles, actual, script, subtitle_language(voice))
             if is_deleting(wid):
                 return
-            await optimize_subtitles(actual, draft.get("text", ""), settings, llm,
+            await optimize_subtitles(actual, script, settings, llm,
                                      prompt=subtitle_prompt["text"] if subtitle_prompt else None)
             if is_deleting(wid):
                 return

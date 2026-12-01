@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 
 import httpx
 
-from backend.integrations.speech import build_ssml, mix_background_music, speech_api_url, split_narration, synthesize, narration_segments
+from backend.integrations.speech import build_ssml, mix_background_music, speech_api_url, split_narration, synthesize, narration_segments, narration_text
 from backend.integrations.video import probe_audio_duration
 
 
@@ -30,6 +30,35 @@ def pcm(seconds, sample=0):
 
 
 class SpeechApiAddressTests(unittest.TestCase):
+    def test_inline_break_is_markup_while_other_text_stays_escaped(self):
+        text = '甲 < 乙 & 丙。<break time="350ms"/>接着读。'
+        root = ET.fromstring(chinese_ssml(text, "zh-CN-Xiaochen:DragonHDLatestNeural", 0))
+        self.assertEqual(root.find(f".//{SSML}break").attrib, {"time": "350ms"})
+        self.assertEqual("".join(root.itertext()), "甲 < 乙 & 丙。接着读。")
+        self.assertIsNone(root.find(f".//{SSML}audio"))
+        escaped = chinese_ssml('<audio src="https://example.com/a.wav"/>', "zh-CN-XiaoxiaoNeural", 0)
+        self.assertIn("&lt;audio", escaped)
+        self.assertEqual(narration_text(text), "甲 < 乙 & 丙。接着读。")
+        self.assertEqual(narration_text("甲<break time='0.35s' />乙"), "甲乙")
+        with self.assertRaisesRegex(ValueError, "Omni"):
+            chinese_ssml(text, "zh-CN-Xiaochen:DragonHDOmniLatestNeural", 0)
+
+    def test_invalid_breaks_are_rejected_instead_of_read_aloud(self):
+        for marker in ('<break time="20001ms"/>', '<break time="-1s"/>',
+                       '<break time="1s" extra="value"/>', '<break time="1s">', '<break'):
+            with self.subTest(marker=marker), self.assertRaises(ValueError):
+                chinese_ssml("之前" + marker + "之后", "zh-CN-XiaoxiaoNeural", 0)
+
+    def test_segmentation_keeps_break_tags_whole_and_budgets_pause_duration(self):
+        marker = '<break time="20s"/>'
+        text = "之前" + marker + "之后。"
+        for limit in range(3, len(marker) + 2):
+            chunks = split_narration(text, limit)
+            self.assertEqual("".join(chunks), text)
+            self.assertEqual(sum(marker in chunk for chunk in chunks), 1)
+        long = ("读" + marker) * 50
+        self.assertGreater(len(narration_segments(long, "zh-CN-XiaoxiaoNeural", 0)), 2)
+
     def test_natural_default_and_hd_omit_prosody_and_keep_semantic_paragraphs(self):
         for voice, rate in (("zh-CN-XiaoxiaoNeural", 0), ("zh-CN-Xiaoxiao:DragonHDFlashLatestNeural", -20)):
             root = ET.fromstring(chinese_ssml("这是一句\n连续的话。\n\nHello\nworld & friends。", voice, rate))
@@ -70,6 +99,17 @@ class SpeechApiAddressTests(unittest.TestCase):
 
 
 class LongNarrationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_pause_marker_reaches_provider_without_being_spoken(self):
+        def respond(request):
+            root = ET.fromstring(request.content)
+            self.assertEqual(root.find(f".//{SSML}break").attrib, {"time": "350ms"})
+            self.assertEqual("".join(root.itertext()), "之前。之后。")
+            return httpx.Response(200, content=pcm(1))
+
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "pause.wav"
+            await self.run_speech('之前。<break time="350ms"/>之后。', output, respond, "riff-24khz-16bit-mono-pcm")
+
     async def test_role_is_applied_to_every_duration_segment(self):
         calls = []
         voice = "zh-CN-XiaomoNeural"

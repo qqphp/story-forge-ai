@@ -33,7 +33,7 @@ export function SpeechPreview({settings,text,onText,connected}:{settings:AppSett
   };
   return <section className="speech-preview">
     <label>测试内容<textarea value={text} maxLength={1000} rows={4} onChange={e=>onText(e.target.value)}/></label>
-    <div className="speech-preview-actions"><small>{text.length} / 1000 字符 · 使用当前未保存的设置试听，不添加背景音乐</small><button type="button" className="primary" disabled={!connected||busy||!voice||!text.trim()} onClick={()=>void preview()}>{busy?"正在生成试听…":"试听"}</button></div>
+    <div className="speech-preview-actions"><small>{text.length} / 1000 字符 · 使用当前未保存的设置试听，不添加背景音乐；可用 {'<break time="350ms"/>'} 标记局部停顿（需音色支持）</small><button type="button" className="primary" disabled={!connected||busy||!voice||!text.trim()} onClick={()=>void preview()}>{busy?"正在生成试听…":"试听"}</button></div>
     {error?.signature===signature&&<p className="settings-error" role="alert">{error.message}</p>}
     {audio?.signature===signature&&<audio ref={audioRef} key={audio.url} controls autoPlay src={audio.url} aria-label="语音测试播放器"/>}
   </section>;

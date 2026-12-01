@@ -28,6 +28,26 @@ NEAR_AZURE_LIMIT_SECONDS = 570
 PARAGRAPH_END = re.compile(r"\r?\n(?:[ \t]*\r?\n)+")
 SENTENCE_END = re.compile(r"[。！？!?…]+[”’」』）)]*|\.(?=\s|$)|\n")
 CLAUSE_END = re.compile(r"[，、；：,;:]|\s+")
+INLINE_BREAK = re.compile(r'''<break[ \t]+time[ \t]*=[ \t]*(["'])([0-9]+(?:\.[0-9]+)?)(ms|s)\1[ \t]*/>''')
+
+
+def narration_breaks(text: str) -> list[re.Match[str]]:
+    breaks = list(INLINE_BREAK.finditer(text))
+    if re.search(r"</?break\b", INLINE_BREAK.sub("", text), re.IGNORECASE | re.ASCII):
+        raise ValueError('停顿标记须为单行 <break time="350ms"/>，仅支持 time 属性')
+    if any(break_seconds(marker) > 20 for marker in breaks):
+        raise ValueError("单次停顿必须在 0～20000 毫秒之间")
+    return breaks
+
+
+def break_seconds(marker: re.Match[str]) -> float:
+    return float(marker[2]) / (1000 if marker[3] == "ms" else 1)
+
+
+def narration_text(text: str) -> str:
+    """Strip only validated pause markers from the alignment transcript."""
+    narration_breaks(text)
+    return INLINE_BREAK.sub("", text)
 
 
 def _safe_rate(rate: int) -> int:
@@ -45,17 +65,21 @@ def effective_speech_rate(voice: str, rate: int) -> int:
 
 def narration_segments(text: str, voice: str, rate: int) -> list[str]:
     """Budget seven minutes conservatively; retain the ten-minute truncation guard."""
-    cjk = len(re.findall(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", text))
-    remaining = re.sub(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", " ", text)
+    breaks = narration_breaks(text)
+    spoken = INLINE_BREAK.sub("", text)
+    cjk = len(re.findall(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", spoken))
+    remaining = re.sub(r"[\u3400-\u9fff\u3040-\u30ff\uac00-\ud7af]", " ", spoken)
     words = len(re.findall(r"[^\W_]+(?:['’-][^\W_]+)*", remaining))
-    punctuation = len(re.findall(r"[。！？!?，,；;：:]", text))
+    punctuation = len(re.findall(r"[。！？!?，,；;：:]", spoken))
     seconds = (cjk * .25 + words * .5 + punctuation * .15) / (1 + effective_speech_rate(voice, rate) / 100)
+    seconds += sum(break_seconds(marker) for marker in breaks)
     limit = min(MAX_SEGMENT_CHARS, max(1, int(len(text) * TARGET_SEGMENT_SECONDS / max(1, seconds))))
     return [part for part in split_narration(text, limit) if part.strip()]
 
 
 def split_narration(text: str, limit: int) -> list[str]:
     """Choose a paragraph or sentence boundary near each limit, preserving the full script."""
+    narration_breaks(text)
     parts = []
     while len(text) > limit:
         window = text[:limit]
@@ -64,6 +88,10 @@ def split_narration(text: str, limit: int) -> list[str]:
             end = max((match.end() for match in boundary.finditer(window)), default=0)
             if end >= limit * .35:
                 cut = end
+                break
+        for marker in INLINE_BREAK.finditer(text):
+            if marker.start() < cut < marker.end():
+                cut = marker.start() or marker.end()
                 break
         parts.append(text[:cut])
         text = text[cut:]
@@ -99,6 +127,9 @@ def build_ssml(
 ) -> str:
     if role and not style:
         raise ValueError("选择角色时请同时选择说话风格")
+    breaks = narration_breaks(text)
+    if breaks and ":dragonhdomni" in voice.lower():
+        raise ValueError("当前 Omni 音色不支持 break 停顿标记，请使用标点分段或更换音色")
     safe_rate = effective_speech_rate(voice, rate)
     blocks = PARAGRAPH_END.split(text.strip())
     paragraphs = []
@@ -110,7 +141,12 @@ def build_ssml(
             separator = "" if not joined or re.fullmatch(r"[\u3400-\u9fff]{2}", joined[-1:] + line[:1]) else " "
             joined += separator + line
         if joined:
-            content = html.escape(joined)
+            pieces, cursor = [], 0
+            for marker in INLINE_BREAK.finditer(joined):
+                pieces.extend((html.escape(joined[cursor:marker.start()]), marker[0]))
+                cursor = marker.end()
+            pieces.append(html.escape(joined[cursor:]))
+            content = "".join(pieces)
             if style:
                 role_attribute = f' role="{html.escape(role, quote=True)}"' if role else ""
                 content = f'<mstts:express-as style="{html.escape(style, quote=True)}"{role_attribute}>{content}</mstts:express-as>'
@@ -219,7 +255,7 @@ async def synthesize(
     base = settings.get("azure_speech_base", "https://eastus.tts.speech.microsoft.com")
     fmt = settings.get("voice_format", "audio-24khz-48kbitrate-mono-mp3")
     url = speech_api_url(base, "/cognitiveservices/v1")
-    if not text.strip():
+    if not narration_text(text).strip():
         raise ValueError("配音文稿为空")
     requested_rate = rate
     rate = effective_speech_rate(voice, rate)
