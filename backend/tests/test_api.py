@@ -409,6 +409,35 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertEqual(listing["total"], 1)
         self.assertEqual(listing["items"][0]["request_params"]["messages"][0]["content"], "生成话题")
 
+    def test_chapter_model_requests_are_logged_and_filterable_even_on_failure(self):
+        from backend.integrations.chapters import generate_chapters
+        srt = Path(self.temp.name)/'chapters.srt'
+        srt.write_text('1\n00:00:00,000 --> 00:00:01,000\n故事开篇\n',encoding='utf-8')
+        settings = {**main.DEFAULT_SETTINGS,'text_api_key':'chapter-test-secret','text_api_base':'https://text.example/v1','model':'chapter-model'}
+        original_client = httpx.AsyncClient
+        for index,status in enumerate((200,503),1):
+            def respond(request):
+                return httpx.Response(status,json={'choices':[{'message':{'content':'{"chapters":[{"title":"开篇","start_index":0}]}'}}]})
+
+            def client(**kwargs):
+                return original_client(transport=httpx.MockTransport(respond),**kwargs)
+
+            with patch.object(main.httpx,'AsyncClient',side_effect=client):
+                if status == 200:
+                    self.assertEqual(asyncio.run(generate_chapters(srt,settings,main.llm,prompt='自定义章节规则')),[{'title':'开篇','start':0}])
+                else:
+                    with self.assertRaises(httpx.HTTPStatusError):
+                        asyncio.run(generate_chapters(srt,settings,main.llm,prompt='自定义章节规则'))
+            listing = self.client.get('/api/request-logs',params={'request_type':'章节生成'}).json()
+            self.assertEqual(listing['total'],index)
+            record = listing['items'][0]
+            self.assertEqual(record['request_type'],'章节生成')
+            self.assertEqual(record['request_url'],'https://text.example/v1/chat/completions')
+            self.assertEqual(record['request_params']['model'],'chapter-model')
+            self.assertEqual(record['request_params']['messages'][0],{'role':'system','content':'自定义章节规则'})
+            self.assertEqual(json.loads(record['request_params']['messages'][1]['content']),[{'index':0,'text':'故事开篇'}])
+            self.assertNotIn('chapter-test-secret',json.dumps(listing))
+
     def test_video_search_prompt_generation_is_logged_with_its_own_request_type(self):
         class Response:
             def raise_for_status(self): pass
