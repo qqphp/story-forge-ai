@@ -1141,7 +1141,9 @@ class StoryForgeApiTests(unittest.TestCase):
             created = self.client.post("/api/workflows", json={"book_title": title, **options})
         workflow_id = created.json()["id"]
 
-        async def fake_llm(messages, *_args):
+        async def fake_llm(messages, _settings, request_type="文稿生成"):
+            if request_type == "章节生成":
+                return '{"chapters":[{"title":"解说开篇","start_index":0}]}'
             return broadcast_reply(messages)
 
         async def fake_speech(_text, _voice, _rate, _settings, target, *_args):
@@ -1553,6 +1555,72 @@ class StoryForgeApiTests(unittest.TestCase):
             self.assertEqual(after[key], before[key])
         speech.assert_not_called(); cover.assert_not_called(); subtitles.assert_not_called()
 
+
+    def test_video_regeneration_removes_an_empty_tail_chapter_from_saved_metadata(self):
+        before = self._completed_workflow('空尾章恢复', generate_chapters=True)
+        tracks = before['subtitles']
+        expected = list(tracks[0]['chapters'])
+        tracks[0]['chapters'].append({'title':'空尾章','start':1.5})
+        main.save_workflow(before['id'],payload_update={'subtitles':tracks})
+
+        def render(command, **_kwargs):
+            Path(command[-1]).write_bytes(b'recovered-video')
+            return Mock(returncode=0)
+
+        with patch.object(main,'llm',AsyncMock()) as llm, patch.object(executor.subprocess,'run',side_effect=render):
+            self.assertEqual(self.client.post(f"/api/workflows/{before['id']}/regenerate-video").status_code,202)
+        llm.assert_not_awaited()
+        after = self.client.get(f"/api/workflows/{before['id']}").json()
+        self.assertEqual(after['video_error'],'')
+        self.assertEqual(after['subtitles'][0]['chapters'],expected)
+        self.assertNotEqual(after['videos'],before['videos'])
+
+    def test_chapters_follow_new_audio_and_are_reused_for_video_without_model_calls(self):
+        before = self._completed_workflow('带章节的作品', generate_chapters=True)
+        self.assertEqual(before['subtitles'][0]['chapters'], [{'title':'解说开篇','start':0}])
+        output_dir = main.MEDIA / before['output_dir']
+
+        async def speech(_text, _voice, _rate, _settings, target, *_args):
+            target.write_bytes(b'new-audio')
+            return target
+
+        def subtitles(audio_path, _text, _language):
+            from backend.integrations.subtitles import write_subtitle_files
+            return write_subtitle_files(audio_path, [{'start':.2,'end':.8,'text':'开场内容'}, {'start':.9,'end':1.8,'text':'转折内容'}])
+
+        endpoint = f"/api/workflows/{before['id']}"
+        responses = ('{"chapters":[{"title":"错误章节","start_index":99}]}',
+                     '{"chapters":[{"title":"新的开篇","start_index":0},{"title":"新的转折","start_index":1}]}')
+        for index, response in enumerate(responses):
+            with patch.object(main, 'speech', side_effect=speech), patch.object(main, 'generate_subtitles', side_effect=subtitles), patch.object(main, 'llm', AsyncMock(return_value=response)) as llm:
+                self.assertEqual(self.client.post(endpoint+'/regenerate-audio', json={'voice':'en-US-JennyNeural'}).status_code, 202)
+            current = self.client.get(endpoint).json()
+            llm.assert_awaited_once()
+            self.assertEqual(current['videos'], before['videos'])
+            self.assertTrue(current['creation_params']['generate_chapters'])
+            if index == 0:
+                self.assertEqual(current['audio'], before['audio'])
+                self.assertEqual(current['subtitles'], before['subtitles'])
+                self.assertTrue(current['audio_error'])
+            else:
+                self.assertEqual(current['audio_error'], '')
+                self.assertEqual(current['subtitles'][0]['chapters'], [{'title':'新的开篇','start':0}, {'title':'新的转折','start':.9}])
+        captured = []
+
+        def render(command, **_kwargs):
+            captured.append(command)
+            Path(command[-1]).write_bytes(b'video-with-chapters')
+            return Mock(returncode=0)
+
+        with patch.object(main, 'llm', AsyncMock()) as llm, patch.object(executor.subprocess, 'run', side_effect=render):
+            self.assertEqual(self.client.post(endpoint+'/regenerate-video').status_code, 202)
+        llm.assert_not_awaited()
+        after = self.client.get(endpoint).json()
+        self.assertEqual(after['video_error'], '')
+        self.assertEqual(after['subtitles'][0]['chapters'], current['subtitles'][0]['chapters'])
+        self.assertIn('chapter_track1', captured[0][captured[0].index('-filter_complex')+1])
+        self.assertIn('新的转折', Path(captured[0][-1]).with_suffix('.chapter-2.txt').read_text(encoding='utf-8'))
+        self.assertNotEqual(after['videos'], before['videos'])
 
     def test_regenerated_audio_and_subtitles_are_used_by_later_video(self):
         before = self._completed_workflow("重配后再合成")

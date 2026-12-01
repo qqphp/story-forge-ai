@@ -2,7 +2,7 @@
 from pathlib import Path
 import math
 import os
-from PIL import Image, ImageDraw, ImageFilter, ImageOps
+from PIL import Image, ImageDraw, ImageFilter, ImageFont, ImageOps
 from backend.integrations.fonts import FONTS_DIR
 
 
@@ -72,7 +72,7 @@ def artwork(cover: Path, output: Path, width: int, height: int, background_cover
     return box
 
 
-def player_command(ffmpeg, cover, narration, output, *, orientation='portrait', stock_manifest=None, subtitles=None, subtitle_style=None, background_overlay_enabled=True, background_overlay_opacity=.25, background_blur_enabled=False, background_blur_strength=20, duration=None, background_cover=None, record_label_image_id=None, spectrum_audio=None, **kwargs):
+def player_command(ffmpeg, cover, narration, output, *, orientation='portrait', stock_manifest=None, subtitles=None, subtitle_style=None, background_overlay_enabled=True, background_overlay_opacity=.25, background_blur_enabled=False, background_blur_strength=20, duration=None, background_cover=None, record_label_image_id=None, spectrum_audio=None, chapters=None, **kwargs):
     from backend.integrations.video import probe_audio_duration, VIDEO_DIMENSIONS
     from backend.integrations.subtitle_burn import burn_subtitle_filter
     duration=duration or probe_audio_duration(narration)
@@ -106,6 +106,32 @@ def player_command(ffmpeg, cover, narration, output, *, orientation='portrait', 
     total=f'{int(duration)//60:02d}\\:{int(duration)%60:02d}'
     filters.append(f"[timed]drawtext=fontfile={font}:text='%{{pts\\:gmtime\\:0\\:%M\\\\\\:%S}} / {total}':x=(w-tw)/2:y={bar-40}:fontsize=24:fontcolor=white:shadowcolor=black@0.65:shadowx=1:shadowy=2[clock]")
     tail='[clock]'
+    if chapters:
+        from backend.integrations.chapters import chapters_for_duration
+        chapters = chapters_for_duration(chapters, duration)
+        chapter_font_path = FONTS_DIR/'NotoSansCJKsc-Regular.otf'
+        chapter_font = escape_ffmpeg_filter_path(chapter_font_path)
+        label_font = ImageFont.truetype(str(chapter_font_path), 26)
+        chapter_left, chapter_top = round(w*.06), round(h*.035)
+        chapter_width, chapter_height = w-2*chapter_left, 64
+        filters.append(tail+f'drawbox=x={chapter_left}:y={chapter_top}:w={chapter_width}:h={chapter_height}:color=black@0.55:t=fill[chapter_banner]')
+        tail = '[chapter_banner]'
+        for index, chapter in enumerate(chapters):
+            start = chapter['start']
+            end = chapters[index+1]['start'] if index+1 < len(chapters) else duration
+            text = output.with_suffix(f'.chapter-{index+1}.txt')
+            text.write_text(chapter['title'], encoding='utf-8')
+            x = chapter_left+round(index*chapter_width/len(chapters))
+            segment_width = chapter_left+round((index+1)*chapter_width/len(chapters))-x
+            font_size = min(26, int(26*(segment_width-24)/max(1, label_font.getlength(chapter['title']))))
+            filters.append(f"color=c=white:s={segment_width}x{chapter_height}:r=30,format=rgba,geq=r=255:g=255:b=255:a='if(lt(X,max(0,min((T-{start})/{end-start},1))*W),40,0)'[chapter_progress{index}]")
+            filters.append(tail+f'[chapter_progress{index}]overlay={x}:{chapter_top}:shortest=1[chapter{index}]')
+            filters.append(f"[chapter{index}]drawtext=fontfile={chapter_font}:textfile={escape_ffmpeg_filter_path(text)}:expansion=none:x={x}+({segment_width}-tw)/2:y={chapter_top}+({chapter_height}-th)/2:fontsize={font_size}:fontcolor=white:shadowcolor=black@0.4:shadowx=1:shadowy=1[chapter_track{index}]")
+            tail = f'[chapter_track{index}]'
+        separators = ','.join(f'drawbox=x={chapter_left+round(index*chapter_width/len(chapters))-1}:y={chapter_top+20}:w=2:h=24:color=white@0.55:t=fill' for index in range(1,len(chapters)))
+        if separators:
+            filters.append(tail+separators+'[chapter_dividers]')
+            tail = '[chapter_dividers]'
     if subtitles:
         filters.append(tail+burn_subtitle_filter(subtitles,output,w,h,style=subtitle_style)+'[captioned]');tail='[captioned]'
     filters.append(tail+'format=yuv420p[vout]')

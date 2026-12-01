@@ -22,6 +22,7 @@ export function WorkflowDetails({task}:{task:Workflow}) {
     ["书籍名称",value(params.book_title)],["作者",value(params.author)],["版本",value(params.edition)],
     ["本地生成封面",params.local_cover===undefined?"未记录":params.local_cover?"已启用":"未启用"],
     ["视频生成比例",params.video_ratios?.join("、")||"16:9、9:16"],
+    ["生成章节",params.generate_chapters?"已启用":"未启用"],
     ["配音音色",params.voices?.join("、")||"未记录"],["语速",params.speech_rate===undefined?"未记录":`${params.speech_rate>0?"+":""}${params.speech_rate}%`],
     ["说话风格",params.speech_style||"自动"],["角色",params.speech_role||"不指定"],
     ["背景音乐",params.background_music===undefined?"未记录":params.background_music?.name||"不使用"],

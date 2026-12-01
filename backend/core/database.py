@@ -55,9 +55,9 @@ def initialize_schema(db: Callable[[], ContextManager[sqlite3.Connection]]) -> N
             """
         )
         conn.execute("BEGIN IMMEDIATE")
-        singleton_schema = "CREATE TABLE IF NOT EXISTS singleton_prompts (kind TEXT PRIMARY KEY CHECK(kind IN ('book_description','video_title','subtitle_refinement')), text TEXT NOT NULL)"
+        singleton_schema = "CREATE TABLE IF NOT EXISTS singleton_prompts (kind TEXT PRIMARY KEY CHECK(kind IN ('book_description','video_title','subtitle_refinement','chapter_generation')), text TEXT NOT NULL)"
         conn.execute(singleton_schema)
-        if "subtitle_refinement" not in conn.execute("SELECT sql FROM sqlite_master WHERE name='singleton_prompts'").fetchone()["sql"]:
+        if "chapter_generation" not in conn.execute("SELECT sql FROM sqlite_master WHERE name='singleton_prompts'").fetchone()["sql"]:
             conn.execute("ALTER TABLE singleton_prompts RENAME TO singleton_prompts_previous")
             conn.execute(singleton_schema)
             conn.execute("INSERT INTO singleton_prompts(kind,text) SELECT kind,text FROM singleton_prompts_previous")

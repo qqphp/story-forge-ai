@@ -17,6 +17,7 @@ class PromptItem(BaseModel):
 
 class WorkflowOptions(BaseModel):
     local_cover: bool = False
+    generate_chapters: bool = False
     video_ratios: list[Literal["16:9", "9:16", "3:4", "4:3"]] = Field(default_factory=lambda: ["16:9", "9:16"], min_length=1, max_length=4)
     writing_prompt_ids: list[str] = Field(default_factory=list, max_length=1)
     cover_prompt_ids: list[str] = Field(default_factory=list, max_length=1)

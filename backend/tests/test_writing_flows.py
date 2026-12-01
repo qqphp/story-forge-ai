@@ -66,6 +66,19 @@ class WritingFlowTests(unittest.TestCase):
             self.assertEqual(len(snapshot["writing_prompts"]), 1)
             self.assertEqual(len(snapshot["voices"]), 1)
 
+    def test_chapter_option_defaults_off_and_is_snapshotted_for_single_and_batch(self):
+        with patch.object(main, 'process_workflow', AsyncMock()), patch.object(main, 'process_workflows_parallel', AsyncMock()):
+            for enabled in (None, False, True):
+                options = {} if enabled is None else {'generate_chapters': enabled}
+                single = self.client.post('/api/workflows', json={'book_title': '甲', **options})
+                batch = self.client.post('/api/workflows/batch', json={'books': [{'book_title':'乙'}, {'book_title':'丙'}], **options})
+                self.assertEqual(single.status_code, 202, single.text)
+                self.assertEqual(batch.status_code, 202, batch.text)
+                for item in [single.json(), *batch.json()['workflows']]:
+                    task = self.client.get(f"/api/workflows/{item['id']}").json()
+                    self.assertEqual(task['generate_chapters'], bool(enabled))
+                    self.assertEqual(task['creation_params']['generate_chapters'], bool(enabled))
+
     def test_video_ratios_cover_validation_defaults_and_batch_snapshot(self):
         cover = self.client.post('/api/prompts', json={'kind':'cover','name':'仅方形','text':'方形封面','image_sizes':['1:1']})
         self.assertEqual(cover.status_code, 201)

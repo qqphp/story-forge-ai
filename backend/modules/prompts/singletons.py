@@ -15,6 +15,12 @@ DEFAULT_SINGLETONS = {
         '每条显示时长不超过6秒，不要跨越超过1秒的停顿。时间仅供参考，不要输出或修改时间戳。'
         '必须覆盖全部输入字幕，只输出 JSON 对象 {"lines":["第一条字幕","第二条字幕"]}。'
     ),
+    "chapter_generation": (
+        '将这份解说稿按内容主题划分为 3～5 个连续章节；短稿可少于 3 章，最多 5 章，不要为凑数拆分主题。章节属于解说内容，不是原书目录。'
+        '全部章节标题将同时显示在视频顶部，每个标题必须为 2～6 字，简洁概括主题，不加编号或换行。只选择起始字幕编号，不修改正文、不推测时间。'
+        '第一章必须从编号 0 开始，其余编号严格递增。只输出 JSON：'
+        '{"chapters":[{"title":"章节标题","start_index":0}]}。'
+    ),
 }
 
 class SingletonPromptUpdate(BaseModel):
@@ -30,6 +36,7 @@ class SingletonPromptsUpdate(BaseModel):
     book_description: SingletonPromptUpdate
     video_title: SingletonPromptUpdate
     subtitle_refinement: SingletonPromptUpdate | None = None
+    chapter_generation: SingletonPromptUpdate | None = None
 
 
 def update_singletons(db, value: SingletonPromptsUpdate):

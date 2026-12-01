@@ -35,12 +35,29 @@ test("creation uses radios, publishing uses one save, and details show flow snap
     assert.doesNotMatch(html, /type="checkbox"/);
     const { SingletonPromptEditor } = await server.ssrLoadModule("/app/features/prompts/SingletonPromptEditor.tsx");
     const editor = renderToStaticMarkup(createElement(SingletonPromptEditor, { connected: false, onSaved() {} }));
-    assert.equal((editor.match(/<textarea/g) || []).length, 3);
+    assert.equal((editor.match(/<textarea/g) || []).length, 4);
     assert.equal((editor.match(/type="submit"/g) || []).length, 1);
     assert.match(editor, /字幕短句优化提示词/);
+    assert.match(editor, /章节生成提示词/);
     const { WorkflowDetails } = await server.ssrLoadModule("/app/features/workflows/WorkflowDetails.tsx");
     const snapshot = renderToStaticMarkup(createElement(WorkflowDetails, { task: { book_title: "测试书", creation_params: { writing_prompts: [{ id: "a", name: "快照流程", text: "旧要求", steps: [{ id: "s", name: "快照步骤", text: "创建时的提示词" }] }] } } }));
     assert.match(snapshot, /快照步骤/);
     assert.match(snapshot, /创建时的提示词/);
+  } finally { await server.close(); }
+});
+
+test("chapter option is optional and workflow details retain its saved value", async () => {
+  const server = await createServer({ server: { middlewareMode: true, hmr: false, watch: null }, appType: "custom", optimizeDeps: { noDiscovery: true, include: [] } });
+  try {
+    const { ChapterOption } = await server.ssrLoadModule("/app/features/workflows/ChapterOption.tsx");
+    const { WorkflowDetails } = await server.ssrLoadModule("/app/features/workflows/WorkflowDetails.tsx");
+    for (const value of [false, true]) {
+      const html = renderToStaticMarkup(createElement(ChapterOption, { value, onChange() {} }));
+      assert.match(html, /生成章节/);
+      assert.match(html, /视频顶部/);
+      assert.equal(html.includes('checked=""'), value);
+      const details = renderToStaticMarkup(createElement(WorkflowDetails, { task: { book_title: "书", generate_chapters: !value, creation_params: { generate_chapters: value } } }));
+      assert.match(details, new RegExp(`<dt>生成章节</dt><dd>${value ? "已启用" : "未启用"}</dd>`));
+    }
   } finally { await server.close(); }
 });

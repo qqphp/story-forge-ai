@@ -33,7 +33,7 @@ class PublishingTests(unittest.TestCase):
 
     def test_singletons_persist_and_validate(self):
         endpoint = "/api/prompts/singletons"
-        self.assertEqual(len(self.client.get(endpoint).json()), 3)
+        self.assertEqual(len(self.client.get(endpoint).json()), 4)
         self.assertEqual(self.client.put(endpoint + "/book_description", json={"text": "  新简介要求  "}).json()["text"], "新简介要求")
         main.init_db()
         prompts = {p["kind"]: p["text"] for p in self.client.get(endpoint).json()}
@@ -47,6 +47,7 @@ class PublishingTests(unittest.TestCase):
         before = self.create()
         main.save_workflow(before["id"], payload_update={"voices": ["replacement"]})
         self.client.put("/api/prompts/singletons/video_title", json={"text": "新标题要求"})
+        self.client.put("/api/prompts/singletons/chapter_generation", json={"text": "批量章节规则"})
         after = self.client.get(f"/api/workflows/{before['id']}").json()
         self.assertEqual(after["creation_params"]["voices"], ["original"])
         self.assertEqual(after["singleton_prompts"], before["singleton_prompts"])
@@ -55,6 +56,7 @@ class PublishingTests(unittest.TestCase):
         for item in batch["workflows"]:
             task = self.client.get(f"/api/workflows/{item['id']}").json()
             self.assertEqual(task["singleton_prompts"]["video_title"], "新标题要求")
+            self.assertEqual(task["singleton_prompts"]["chapter_generation"], "批量章节规则")
             self.assertEqual(task["creation_params"]["book_title"], item["book_title"])
 
     def test_legacy_general_prompt_table_migrates_without_changing_saved_values(self):
@@ -67,21 +69,39 @@ class PublishingTests(unittest.TestCase):
         main.init_db()
         values = {item["kind"]: item["text"] for item in self.client.get("/api/prompts/singletons").json()}
         self.assertEqual(values, {"book_description": "我的简介要求", "video_title": "我的标题要求",
-                                  "subtitle_refinement": DEFAULT_SINGLETONS["subtitle_refinement"]})
+                                  "subtitle_refinement": DEFAULT_SINGLETONS["subtitle_refinement"],
+                                  "chapter_generation": DEFAULT_SINGLETONS["chapter_generation"]})
         self.assertEqual(self.client.get(f"/api/workflows/{task['id']}").json()["singleton_prompts"], task["singleton_prompts"])
 
-    def test_three_general_prompts_save_atomically_and_new_workflows_snapshot_subtitle_prompt(self):
+    def test_previous_three_prompt_schema_preserves_custom_values_and_workflow_snapshots(self):
+        stored = {kind:f'自定义 {kind}' for kind in DEFAULT_SINGLETONS if kind != 'chapter_generation'}
+        with main.db() as conn:
+            conn.execute('DROP TABLE singleton_prompts')
+            conn.execute("CREATE TABLE singleton_prompts (kind TEXT PRIMARY KEY CHECK(kind IN ('book_description','video_title','subtitle_refinement')), text TEXT NOT NULL)")
+            conn.executemany('INSERT INTO singleton_prompts VALUES(?,?)',stored.items())
+        before = self.create()
+        main.init_db()
+        main.init_db()
+        saved = {item['kind']:item['text'] for item in self.client.get('/api/prompts/singletons').json()}
+        self.assertEqual(saved,{**stored,'chapter_generation':DEFAULT_SINGLETONS['chapter_generation']})
+        self.assertEqual(self.client.get(f"/api/workflows/{before['id']}").json()['singleton_prompts'],stored)
+        self.assertEqual(self.client.put('/api/prompts/singletons/chapter_generation',json={'text':' 新章节要求 '}).status_code,200)
+        main.init_db()
+        self.assertEqual(self.create()['singleton_prompts']['chapter_generation'],'新章节要求')
+
+    def test_four_general_prompts_save_atomically_and_new_workflows_snapshot_them(self):
         endpoint = "/api/prompts/singletons"
         before = self.create()
         value = {kind: {"text": f"我的 {kind} 提示词"} for kind in DEFAULT_SINGLETONS}
-        failed = self.client.put(endpoint, json={**value, "subtitle_refinement": {"text": "  "}})
-        self.assertEqual(failed.status_code, 422)
-        self.assertEqual({item["kind"]: item["text"] for item in self.client.get(endpoint).json()}, DEFAULT_SINGLETONS)
+        for kind in ('subtitle_refinement','chapter_generation'):
+            failed = self.client.put(endpoint, json={**value, kind: {"text": "  "}})
+            self.assertEqual(failed.status_code, 422)
+            self.assertEqual({item["kind"]: item["text"] for item in self.client.get(endpoint).json()}, DEFAULT_SINGLETONS)
         response = self.client.put(endpoint, json=value)
         self.assertEqual(response.status_code, 200)
         saved = {item["kind"]: item["text"] for item in response.json()}
         self.assertEqual(saved, {kind: item["text"] for kind, item in value.items()})
-        self.assertEqual(self.create()["singleton_prompts"]["subtitle_refinement"], value["subtitle_refinement"]["text"])
+        self.assertEqual(self.create()["singleton_prompts"], saved)
         self.assertEqual(self.client.get(f"/api/workflows/{before['id']}").json()["singleton_prompts"], before["singleton_prompts"])
         legacy = {kind: value[kind] for kind in ("book_description", "video_title")}
         self.assertEqual(self.client.put(endpoint, json=legacy).status_code, 200)

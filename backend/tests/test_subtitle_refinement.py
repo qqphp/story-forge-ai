@@ -110,11 +110,12 @@ class WorkflowSubtitleIntegrationTests(unittest.TestCase):
         self.client = TestClient(main.app)
         self.addCleanup(self.client.close)
 
-    def test_creation_and_audio_regeneration_both_optimize_the_clean_narration(self):
+    def test_creation_snapshots_and_audio_regeneration_uses_latest_general_prompts(self):
         from backend.modules.workflows import executor
         main = self.main
         with patch.object(main, "process_workflow", AsyncMock()):
-            wid = self.client.post("/api/workflows", json={"book_title": "测试书", "background_music_id": None}).json()["id"]
+            wid = self.client.post("/api/workflows", json={"book_title": "测试书", "background_music_id": None, "generate_chapters": True}).json()["id"]
+        self.client.put('/api/prompts/singletons/chapter_generation',json={'text':'重新生成时使用最新章节要求'})
 
         async def speech(text, voice, rate, settings, target):
             target.write_bytes(b"audio")
@@ -129,16 +130,20 @@ class WorkflowSubtitleIntegrationTests(unittest.TestCase):
              patch.object(main, "speech", side_effect=speech), \
              patch.object(main, "generate_subtitles", side_effect=subtitles), \
              patch.object(main, "generate_cover", AsyncMock(side_effect=RuntimeError("已验证字幕阶段"))), \
-             patch.object(executor, "optimize_subtitles", AsyncMock(return_value=True)) as optimize:
+             patch.object(executor, "optimize_subtitles", AsyncMock(return_value=True)) as optimize, \
+             patch.object(executor, "generate_chapters", AsyncMock(return_value=[{'title':'开篇','start':0}])) as chapters:
             asyncio.run(main.process_workflow(wid))
             optimize.assert_awaited_once()
             task = self.client.get(f"/api/workflows/{wid}").json()
             self.assertEqual(optimize.await_args.args[0].name, Path(task["audio"][0]["original_url"]).name)
             self.assertIs(optimize.await_args.args[3], main.llm)
             self.assertEqual(optimize.await_args.kwargs["prompt"], DEFAULT_SINGLETONS["subtitle_refinement"])
+            chapters.assert_awaited_once()
+            self.assertEqual(chapters.await_args.kwargs['prompt'],DEFAULT_SINGLETONS['chapter_generation'])
             self.client.put("/api/prompts/singletons/subtitle_refinement", json={"text": "重新生成时使用最新断句要求"})
             main.save_workflow(wid, status="completed")
             optimize.reset_mock()
+            chapters.reset_mock()
             response = self.client.post(f"/api/workflows/{wid}/regenerate-audio", json={"voice": "en-US-JennyNeural"})
             self.assertEqual(response.status_code, 202)
             optimize.assert_awaited_once()
@@ -147,3 +152,6 @@ class WorkflowSubtitleIntegrationTests(unittest.TestCase):
             self.assertEqual(optimize.await_args.args[0].name, Path(updated["audio"][0]["original_url"]).name)
             self.assertEqual(optimize.await_args.kwargs["prompt"], "重新生成时使用最新断句要求")
             self.assertEqual(updated["singleton_prompts"]["subtitle_refinement"], DEFAULT_SINGLETONS["subtitle_refinement"])
+            chapters.assert_awaited_once()
+            self.assertEqual(chapters.await_args.kwargs['prompt'],'重新生成时使用最新章节要求')
+            self.assertEqual(updated['singleton_prompts']['chapter_generation'],DEFAULT_SINGLETONS['chapter_generation'])

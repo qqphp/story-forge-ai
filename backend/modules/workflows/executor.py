@@ -21,6 +21,7 @@ from backend.modules.workflows.repository import finish_audio_regeneration
 from backend.integrations.video import VIDEO_DIMENSIONS, probe_audio_duration, probe_video_metadata, video_encode_timeout, write_concat_manifest
 from backend.integrations.stock_video import natural_scenery_query
 from backend.integrations.subtitle_refinement import optimize_subtitles
+from backend.integrations.chapters import chapters_for_duration, generate_chapters
 
 
 def cached_background_music(item: dict[str, Any], output_dir: Path) -> Path | None:
@@ -164,6 +165,7 @@ async def execute_workflow(
                 "srt_url": f"/media/{item['output_dir']}/{narration.with_suffix('.srt').name}",
                 "txt_url": f"/media/{item['output_dir']}/{narration.with_suffix('.txt').name}",
                 "json_url": f"/media/{item['output_dir']}/{narration.with_suffix('.json').name}",
+                **({"chapters": await generate_chapters(narration.with_suffix('.srt'), settings, llm, prompt=item.get("singleton_prompts", {}).get("chapter_generation"))} if item.get("generate_chapters") else {}),
             })
             save(wid, progress=58 + int(10 * len(subtitle_items) / len(audio_items)), payload_update={"subtitles": subtitle_items})
         save(wid, step=6, progress=68, payload_update={"subtitles": subtitle_items})
@@ -389,13 +391,19 @@ async def compose_videos(
             from backend.integrations.subtitles import write_subtitle_files
             from backend.integrations.subtitle_burn import parse_srt
             original_srt = subtitle_file_for_audio(output_dir, audio, subtitle_items)
+            track = next((track for track in reversed(subtitle_items) if track.get("draft_id") == audio["draft_id"] and track.get("voice") == audio["voice"]), {})
+            chapters = track.get("chapters") if item.get("generate_chapters") else None
+            if item.get("generate_chapters") and not chapters:
+                raise RuntimeError("缺少章节信息，请先重新生成配音和字幕")
+            if chapters:
+                chapters = chapters_for_duration(chapters, narration_durations[index])
             if original_srt.is_file():
                 json_path = original_srt.with_suffix(".json")
                 cues = json.loads(json_path.read_text(encoding="utf-8"))["segments"] if json_path.is_file() else parse_srt(original_srt.read_text(encoding="utf-8-sig"))
                 staged = output_dir / f"draft-subtitles-{index}-{batch}.wav"
                 created.append(staged.with_suffix(""))
                 paths = write_subtitle_files(staged, cues, prepared=json_path.is_file())
-                replacement = {"draft_id": audio["draft_id"], "voice": audio["voice"], **{f"{key}_url": f"/media/{item['output_dir']}/{path.name}" for key, path in paths.items()}}
+                replacement = {"draft_id": audio["draft_id"], "voice": audio["voice"], **{f"{key}_url": f"/media/{item['output_dir']}/{path.name}" for key, path in paths.items()}, **({"chapters": chapters} if chapters else {})}
                 subtitle_items[:] = [track for track in subtitle_items if not (track.get("draft_id") == audio["draft_id"] and track.get("voice") == audio["voice"])] + [replacement]
             for ratio in ratios:
                 orientation = {"16:9": "landscape", "9:16": "portrait"}.get(ratio, ratio)
@@ -421,7 +429,7 @@ async def compose_videos(
                 try:
                     result = await asyncio.to_thread(
                         subprocess.run,
-                        player_command(ffmpeg, cover, narration, out, spectrum_audio=spectrum_audio, background_cover=background_cover, record_label_image_id=settings.get("record_label_image_id"), duration=narration_duration, background_overlay_enabled=settings.get("background_overlay_enabled", True), background_overlay_opacity=settings.get("background_overlay_opacity", .25), background_blur_enabled=settings.get("background_blur_enabled", False), background_blur_strength=settings.get("background_blur_strength", 20), orientation=orientation, stock_manifest=stock_manifest, subtitles=subtitles, subtitle_style=settings.get("subtitle_style")),
+                        player_command(ffmpeg, cover, narration, out, chapters=chapters, spectrum_audio=spectrum_audio, background_cover=background_cover, record_label_image_id=settings.get("record_label_image_id"), duration=narration_duration, background_overlay_enabled=settings.get("background_overlay_enabled", True), background_overlay_opacity=settings.get("background_overlay_opacity", .25), background_blur_enabled=settings.get("background_blur_enabled", False), background_blur_strength=settings.get("background_blur_strength", 20), orientation=orientation, stock_manifest=stock_manifest, subtitles=subtitles, subtitle_style=settings.get("subtitle_style")),
                         capture_output=True,
                         timeout=video_encode_timeout(narration_duration),
                     )
@@ -548,6 +556,7 @@ async def regenerate_workflow_audio(
         with db() as conn:
             row = conn.execute("SELECT * FROM workflows WHERE id=?", (wid,)).fetchone()
             subtitle_prompt = conn.execute("SELECT text FROM singleton_prompts WHERE kind='subtitle_refinement'").fetchone()
+            chapter_prompt = conn.execute("SELECT text FROM singleton_prompts WHERE kind='chapter_generation'").fetchone()
         if not row or is_deleting(wid):
             return
         item = workflow_row(row)
@@ -602,6 +611,7 @@ async def regenerate_workflow_audio(
                 "srt_url": f"/media/{item['output_dir']}/{subtitle_paths['.srt'].name}",
                 "txt_url": f"/media/{item['output_dir']}/{subtitle_paths['.txt'].name}",
                 "json_url": f"/media/{item['output_dir']}/{subtitle_paths['.json'].name}",
+                **({"chapters": await generate_chapters(subtitle_paths['.srt'], settings, llm, prompt=chapter_prompt["text"] if chapter_prompt else None)} if item.get("generate_chapters") else {}),
             })
         if is_deleting(wid):
             return
