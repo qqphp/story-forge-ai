@@ -505,6 +505,53 @@ class StoryForgeApiTests(unittest.TestCase):
         self.assertEqual(workflow["topics"][0], "西游记")
         self.assertTrue(workflow["covers"])
 
+    def test_retry_from_tags_reuses_saved_draft_audio_and_subtitles(self):
+        with patch.object(main, "process_workflow"):
+            wid = self.client.post("/api/workflows", json={"book_title": "西游记", "local_cover": True}).json()["id"]
+        endpoint = f"/api/workflows/{wid}"
+        folder = self.client.get(endpoint).json()["output_dir"]
+        assets = {}
+        for name in ("voice-original.mp3", "voice-mixed.mp3", "voice.srt", "voice.txt", "voice.json"):
+            (main.MEDIA / folder / name).write_bytes(b"saved")
+            assets[name] = f"/media/{folder}/{name}"
+        audio = [{"draft_id": "draft-1", "voice": "voice", "url": assets["voice-mixed.mp3"],
+                  "original_url": assets["voice-original.mp3"]}]
+        subtitles = [{"draft_id": "draft-1", "voice": "voice",
+                      **{f"{kind}_url": assets[f"voice.{kind}"] for kind in ("srt", "txt", "json")}}]
+        main.save_workflow(wid, status="failed", step=6, progress=68, payload_update={
+            "description": "已保存的简介", "polished_drafts": [{"id": "draft-1", "text": "已保存的分享稿"}],
+            "audio": audio, "subtitles": subtitles, "error": "制作失败：ConnectError",
+        })
+
+        replies = [httpx.ConnectError(""), '{"tags":["神魔小说"],"topics":["西游记"]}']
+        with patch.object(main, "get_settings", return_value=main.DEFAULT_SETTINGS), \
+             patch.object(main, "llm", side_effect=replies) as llm, \
+             patch.object(main, "search_book", side_effect=AssertionError("retry searched again")) as search, \
+             patch.object(main, "speech") as speech, \
+             patch.object(main, "generate_subtitles") as generate_subtitles, \
+             patch.object(executor, "generate_local_covers", return_value=[]), \
+             patch.object(executor, "compose_videos", return_value=[]):
+            self.assertEqual(self.client.post(endpoint + "/retry").status_code, 202)
+            failed = self.client.get(endpoint).json()
+            self.assertEqual((failed["status"], failed["step"], failed["progress"]), ("failed", 6, 68))
+            self.assertIn("标签和话题生成失败：无法连接文本模型服务", failed["error"])
+            llm.assert_awaited_once()
+            llm.reset_mock()
+            self.assertEqual(self.client.post(endpoint + "/retry").status_code, 202)
+
+        search.assert_not_called()
+        speech.assert_not_called()
+        generate_subtitles.assert_not_called()
+        llm.assert_awaited_once()
+        messages, _, request_type = llm.await_args.args
+        self.assertEqual(request_type, "标签话题生成")
+        self.assertIn("已保存的分享稿", messages[-1]["content"])
+        workflow = self.client.get(endpoint).json()
+        self.assertEqual((workflow["status"], workflow["error"]), ("completed", ""))
+        self.assertEqual(workflow["tags"][0], "神魔小说")
+        self.assertEqual(workflow["topics"][0], "西游记")
+        self.assertEqual((workflow["audio"], workflow["subtitles"]), (audio, subtitles))
+
     def test_workflow_uses_default_cover_size_when_no_cover_template_is_available(self):
         with main.db() as conn:
             conn.execute("DELETE FROM prompt_templates WHERE kind='cover'")

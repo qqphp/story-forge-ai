@@ -11,10 +11,12 @@ from contextlib import AbstractContextManager
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from backend.modules.contracts import DEFAULT_IMAGE_SIZES
 from backend.integrations.local_covers import generate_local_covers
 from backend.integrations.speech import effective_speech_rate, mix_background_music, mixable_voice_format, narration_text
-from backend.modules.workflows.application import BACKGROUND_MUSIC_STEP
+from backend.modules.workflows.application import BACKGROUND_MUSIC_STEP, TAXONOMY_STEP
 from backend.modules.workflows.broadcast import BroadcastWriter, DEFAULT_WRITING_GUIDANCE, WorkflowDeleted
 from backend.modules.workflows.content import demo_copy, generated_taxonomy
 from backend.modules.workflows.repository import finish_audio_regeneration
@@ -111,70 +113,89 @@ async def execute_workflow(
         output_dir = media_dir(item["output_dir"])
         output_dir.mkdir(parents=False, exist_ok=True)
         title, author = item["book_title"], item["author"]
-        save(wid, status="running", step=1, progress=8)
-        await asyncio.sleep(.4)
-        book = {"book_title": title.strip(), **{key: item[key].strip() for key in ("author", "edition") if (item.get(key) or "").strip()}}
         if is_deleting(wid): return
-        sources = await search_book(book, settings)
-        writer = BroadcastWriter(llm, settings, book, lambda: is_deleting(wid), sources, item.get("singleton_prompts"))
-        def save_book_info(analysis: dict[str, Any]) -> None:
-            save(wid, step=2, progress=24, payload_update={
-                "description": analysis.get("description") or f"《{title}》的阅读分享。",
-                "video_title": analysis.get("video_title") or (title if title.startswith("《") and title.endswith("》") else f"《{title}》"),
-            })
-
-        prompt = next((p for p in item.get("writing_prompts", []) if p.get("enabled")), {"text": DEFAULT_WRITING_GUIDANCE})
-        raw, final, score = await writer.write({}, prompt, save_book_info)
-        analysis = writer.analysis
-        if final and not analysis:
-            analysis = await writer.metadata(final)
-            save_book_info(analysis)
-        if not final:
-            raw = final = demo_copy(title, author)
-            save_book_info({})
-        description = analysis.get("description") or f"《{title}》的阅读分享。"
-        draft = {"id": "draft-1", "prompt": prompt["text"], "prompt_name": prompt.get("name")}
-        originals = [{**draft, "text": raw}]
-        polished = [{**draft, "text": final, "review_score": score}]
-
-        save(wid, step=BACKGROUND_MUSIC_STEP, progress=46, payload_update={"original_drafts": originals, "polished_drafts": polished})
-        if is_deleting(wid): return
-        music = await prepare_background_music(wid, item, output_dir, download_music, save)
-        if is_deleting(wid): return
-        save(wid, step=4, progress=48)
-        voice = (item.get("voices") or settings.get("voices") or ["zh-CN-XiaoxiaoNeural"])[0]
-        speech_rate, audio_items = item.get("speech_rate", settings.get("speech_rate", 0)), []
-        if is_deleting(wid): return
-        audio = await make_narration(polished[0], voice, speech_rate, settings, output_dir / "draft-1-voice-1", item, music, speech, audio_extension)
-        if is_deleting(wid): return
-        audio_items.append(audio)
-        save(wid, step=5, progress=58, payload_update={"audio": audio_items})
-
-        draft_text = {draft["id"]: narration_text(draft["text"]) for draft in polished}
-        subtitle_items = []
-        for audio in audio_items:
+        polished = item.get("polished_drafts") or []
+        audio_items = item.get("audio") or []
+        subtitle_items = item.get("subtitles") or []
+        if (
+            item["step"] == TAXONOMY_STEP and polished and polished[0].get("text")
+            and audio_items and len(subtitle_items) == len(audio_items)
+            and all((output_dir / _media_name(track.get(key, ""))).is_file()
+                    for track in audio_items for key in ("url", "original_url"))
+            and all((output_dir / _media_name(track.get(key, ""))).is_file()
+                    for track in subtitle_items for key in ("srt_url", "txt_url", "json_url"))
+        ):
+            final = polished[0]["text"]
+            description = item.get("description") or f"《{title}》的阅读分享。"
+            save(wid, status="running")
+        else:
+            save(wid, status="running", step=1, progress=8)
+            await asyncio.sleep(.4)
+            book = {"book_title": title.strip(), **{key: item[key].strip() for key in ("author", "edition") if (item.get(key) or "").strip()}}
             if is_deleting(wid): return
-            narration = output_dir / _media_name(audio["original_url"])
-            await asyncio.to_thread(generate_subtitles, narration, draft_text.get(audio["draft_id"], ""), subtitle_language(audio["voice"]))
+            sources = await search_book(book, settings)
+            writer = BroadcastWriter(llm, settings, book, lambda: is_deleting(wid), sources, item.get("singleton_prompts"))
+            def save_book_info(analysis: dict[str, Any]) -> None:
+                save(wid, step=2, progress=24, payload_update={
+                    "description": analysis.get("description") or f"《{title}》的阅读分享。",
+                    "video_title": analysis.get("video_title") or (title if title.startswith("《") and title.endswith("》") else f"《{title}》"),
+                })
+
+            prompt = next((p for p in item.get("writing_prompts", []) if p.get("enabled")), {"text": DEFAULT_WRITING_GUIDANCE})
+            raw, final, score = await writer.write({}, prompt, save_book_info)
+            analysis = writer.analysis
+            if final and not analysis:
+                analysis = await writer.metadata(final)
+                save_book_info(analysis)
+            if not final:
+                raw = final = demo_copy(title, author)
+                save_book_info({})
+            description = analysis.get("description") or f"《{title}》的阅读分享。"
+            draft = {"id": "draft-1", "prompt": prompt["text"], "prompt_name": prompt.get("name")}
+            originals = [{**draft, "text": raw}]
+            polished = [{**draft, "text": final, "review_score": score}]
+
+            save(wid, step=BACKGROUND_MUSIC_STEP, progress=46, payload_update={"original_drafts": originals, "polished_drafts": polished})
             if is_deleting(wid): return
-            await optimize_subtitles(narration, draft_text.get(audio["draft_id"], ""), settings, llm,
-                                     prompt=item.get("singleton_prompts", {}).get("subtitle_refinement"))
+            music = await prepare_background_music(wid, item, output_dir, download_music, save)
             if is_deleting(wid): return
-            subtitle_items.append({
-                "draft_id": audio["draft_id"], "voice": audio["voice"],
-                "srt_url": f"/media/{item['output_dir']}/{narration.with_suffix('.srt').name}",
-                "txt_url": f"/media/{item['output_dir']}/{narration.with_suffix('.txt').name}",
-                "json_url": f"/media/{item['output_dir']}/{narration.with_suffix('.json').name}",
-                **({"chapters": await generate_chapters(narration.with_suffix('.srt'), settings, llm, prompt=item.get("singleton_prompts", {}).get("chapter_generation"))} if item.get("generate_chapters") else {}),
-            })
-            save(wid, progress=58 + int(10 * len(subtitle_items) / len(audio_items)), payload_update={"subtitles": subtitle_items})
-        save(wid, step=6, progress=68, payload_update={"subtitles": subtitle_items})
+            save(wid, step=4, progress=48)
+            voice = (item.get("voices") or settings.get("voices") or ["zh-CN-XiaoxiaoNeural"])[0]
+            speech_rate, audio_items = item.get("speech_rate", settings.get("speech_rate", 0)), []
+            if is_deleting(wid): return
+            audio = await make_narration(polished[0], voice, speech_rate, settings, output_dir / "draft-1-voice-1", item, music, speech, audio_extension)
+            if is_deleting(wid): return
+            audio_items.append(audio)
+            save(wid, step=5, progress=58, payload_update={"audio": audio_items})
+
+            draft_text = {draft["id"]: narration_text(draft["text"]) for draft in polished}
+            subtitle_items = []
+            for audio in audio_items:
+                if is_deleting(wid): return
+                narration = output_dir / _media_name(audio["original_url"])
+                await asyncio.to_thread(generate_subtitles, narration, draft_text.get(audio["draft_id"], ""), subtitle_language(audio["voice"]))
+                if is_deleting(wid): return
+                await optimize_subtitles(narration, draft_text.get(audio["draft_id"], ""), settings, llm,
+                                         prompt=item.get("singleton_prompts", {}).get("subtitle_refinement"))
+                if is_deleting(wid): return
+                subtitle_items.append({
+                    "draft_id": audio["draft_id"], "voice": audio["voice"],
+                    "srt_url": f"/media/{item['output_dir']}/{narration.with_suffix('.srt').name}",
+                    "txt_url": f"/media/{item['output_dir']}/{narration.with_suffix('.txt').name}",
+                    "json_url": f"/media/{item['output_dir']}/{narration.with_suffix('.json').name}",
+                    **({"chapters": await generate_chapters(narration.with_suffix('.srt'), settings, llm, prompt=item.get("singleton_prompts", {}).get("chapter_generation"))} if item.get("generate_chapters") else {}),
+                })
+                save(wid, progress=58 + int(10 * len(subtitle_items) / len(audio_items)), payload_update={"subtitles": subtitle_items})
+            save(wid, step=TAXONOMY_STEP, progress=68, payload_update={"subtitles": subtitle_items})
 
         share_text = final
-        taxonomy_raw = await llm([
-            {"role": "system", "content": "你是中文内容运营编辑。根据给定书籍信息与分享稿生成内容分类。只输出严格JSON，不要Markdown：{\"tags\":[8个简短标签],\"topics\":[8个适合短视频平台的话题词]}。每项不带#，不含空格，不超过15个汉字，去重并与内容高度相关。"},
-            {"role": "user", "content": f"书籍标题：{title}\n书籍简介：{description}\n分享稿：\n{share_text}"},
-        ], settings, "标签话题生成")
+        try:
+            taxonomy_raw = await llm([
+                {"role": "system", "content": "你是中文内容运营编辑。根据给定书籍信息与分享稿生成内容分类。只输出严格JSON，不要Markdown：{\"tags\":[8个简短标签],\"topics\":[8个适合短视频平台的话题词]}。每项不带#，不含空格，不超过15个汉字，去重并与内容高度相关。"},
+                {"role": "user", "content": f"书籍标题：{title}\n书籍简介：{description}\n分享稿：\n{share_text}"},
+            ], settings, "标签话题生成")
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise RuntimeError("标签和话题生成失败：无法连接文本模型服务。请检查网络、代理或 API 地址后重试。") from exc
         if is_deleting(wid): return
         tags, topics = generated_taxonomy(taxonomy_raw, title)
         save(wid, step=7, progress=76, payload_update={"tags": tags, "topics": topics})

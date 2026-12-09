@@ -19,6 +19,7 @@ from backend.modules.workflows.broadcast import DEFAULT_WRITING_ID
 
 
 BACKGROUND_MUSIC_STEP = 3
+TAXONOMY_STEP = 6
 
 
 def create_workflow(
@@ -105,7 +106,7 @@ def queue_retry(
 ) -> None:
     with db() as conn:
         conn.execute("BEGIN IMMEDIATE")
-        row = conn.execute("SELECT status,step,payload FROM workflows WHERE id=?", (wid,)).fetchone()
+        row = conn.execute("SELECT status,step,progress,payload FROM workflows WHERE id=?", (wid,)).fetchone()
         if not row:
             raise HTTPException(404, "工作流不存在")
         payload = json.loads(row["payload"])
@@ -120,8 +121,10 @@ def queue_retry(
                 payload.pop("background_music_file", None)
         payload.update(error="", video_regenerating=False, video_error="", audio_regenerating=False, audio_error="",
                        cover_regenerating=None, cover_error=None)
-        conn.execute("UPDATE workflows SET status='queued',step=0,progress=0,updated_at=?,payload=? WHERE id=?",
-                     (int(time.time()), json.dumps(payload, ensure_ascii=False), wid))
+        resume_taxonomy = row["status"] == "failed" and row["step"] == TAXONOMY_STEP
+        step, progress = (row["step"], row["progress"]) if resume_taxonomy else (0, 0)
+        conn.execute("UPDATE workflows SET status='queued',step=?,progress=?,updated_at=?,payload=? WHERE id=?",
+                     (step, progress, int(time.time()), json.dumps(payload, ensure_ascii=False), wid))
 
 
 def _require_no_regeneration(payload: dict[str, Any]) -> None:

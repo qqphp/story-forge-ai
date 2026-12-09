@@ -17,7 +17,9 @@ npm ci
 python -m pip install -r backend/requirements.txt
 ```
 
-在两个终端中分别启动：
+Windows 安装依赖后，双击项目根目录的 `start.cmd` 即可启动前后端。脚本会打开两个日志窗口，并检查页面和 API 是否启动成功。打开 [http://127.0.0.1:3000](http://127.0.0.1:3000) 使用；关闭对应窗口即可停止服务。若使用项目内的 `.venv`，脚本会优先使用其中的 Python。端口已被占用时会提示并停止，避免重复启动。
+
+也可以在两个终端中分别启动：
 
 ```powershell
 # 终端 1：前端
