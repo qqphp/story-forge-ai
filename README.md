@@ -4,7 +4,7 @@
 
 ## 样片展示
 
-[观看样片](assets/video/Sample.mp4)
+![样片展示](assets/video/Sample.gif)
 
 ## 本地启动
 
