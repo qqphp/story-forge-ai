@@ -60,7 +60,7 @@ test("development and build preview proxy API, range media and voice samples on 
         assert.equal(media.headers["content-range"], "bytes 2-5/10");
         assert.equal(media.body, "2345");
         assert.equal((await read(`${origin}/voice-samples/sample.wav`)).body, "voice-sample");
-        assert.match((await read(origin)).body, /<title>砚界 · StoryForge AI<\/title>/);
+        assert.match((await read(origin)).body, /<title>零花 · StoryForge AI<\/title>/);
       } finally {
         if (mode === "development") await server.close();
         else await close(server.httpServer);
